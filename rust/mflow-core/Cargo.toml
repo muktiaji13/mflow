@@ -1,0 +1,18 @@
+[package]
+name = "mflow-core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Shared Rust workflow schema, validator, planner, and transform engine for MFlow"
+
+[lib]
+name = "mflow_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = { version = "0.21", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+regex = "1.11"
+sha2 = "0.10"
+

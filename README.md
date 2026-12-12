@@ -1,0 +1,56 @@
+# MFlow (Mukutist Flow)
+
+Native Android visual workflow automation built with **Kotlin + Jetpack Compose** and a shared **Rust (`mflow-core`)** graph validation, `.flow` schema, and transform engine compiled via NDK JNI.
+
+---
+
+# SYSTEM REQUIREMENTS & PERMISSIONS (READ BEFORE INSTALL)
+
+> **Important Android Device Requirements:**
+> - **OS Version:** Android 8.0 (API 26) or newer (`targetSdk = 35`, Android 15 16 KB page-size aligned).
+> - **Architecture:** `arm64-v8a` (64-bit phones) or `x86_64` (emulators/tablets).
+> - **Project Folder Permission (SAF):** On first launch, tap **Choose Folder** to select a workspace directory (such as `Documents/MFlow`) via Android's Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`). All `file.*` automation nodes stay safely confined inside that folder. If declined, MFlow uses app-internal workspace storage.
+> - **Optional All Files Access:** Only needed if you explicitly enable cross-folder workflows in **Settings -> Open Android All Files Access Settings** (`MANAGE_EXTERNAL_STORAGE`).
+> - **Optional Notification Permission (Android 13+):** Prompted only when running flows containing `android.notification` or background schedules.
+> - **Background Schedules (`WorkManager`):** Android enforces a minimum **15-minute (900s)** interval for periodic background workflows. Imported BANYUX Flow `.flow` files with shorter intervals are automatically clamped to 15 minutes.
+> - **Sideloading Note:** When installing the APK directly from GitHub Releases, enable **Install unknown apps** for your file manager or browser when prompted by Android.
+
+---
+
+## Features (v0.1.0)
+
+- **Touch-First Soft Blue Node Canvas:** Drag node cards with snap-to-grid, pinch-to-zoom, pan, cubic Bezier Soft Ice Blue wires, port type compatibility checks, undo/redo, and live execution node borders.
+- **30 Built-In Automation Nodes:**
+  - **Triggers:** `trigger.manual`, `trigger.schedule` (`WorkManager`), `trigger.share_in` (Android Share Sheet)
+  - **Workspace Files:** `file.list_dir`, `file.read`, `file.write`, `file.copy`, `file.delete`, `file.hash` (SHA-256)
+  - **HTTP / API:** `http.request` (GET/POST/PUT/PATCH/DELETE), `http.download` (with size limit & HTTPS->HTTP downgrade block)
+  - **Logic:** `logic.if`, `logic.switch`, `logic.delay`, `logic.for_each`, `logic.stop`
+  - **Data:** `data.variable`, `data.set_var`, `data.get_var`, `data.json_parse`, `data.object_op`, `data.text_transform`, `data.regex`
+  - **Android:** `android.notification`, `android.toast`, `android.clipboard_write`, `android.clipboard_read`, `android.open_url`, `android.share_text`, `android.device_info`
+- **Portable `.flow` Schema v1:** Compatible with desktop **BANYUX Flow** `.flow` documents, stripping plaintext secret variables when exporting to shared SAF folders.
+- **SQLite Execution History & Secret Redaction:** Bounded execution log history (latest 200 runs) with automatic `[REDACTED]` masking of secrets and sensitive headers (`Authorization`, `X-API-Key`, `Cookie`).
+
+## Install APK
+
+Download `MFlow-v0.1.0-release.apk` (or `MFlow-v0.1.0-debug.apk` for local testing) from the GitHub Releases page and install it on Android, or via `adb`:
+
+```bash
+adb install -r dist/MFlow-v0.1.0-release.apk
+```
+
+## Build From Source
+
+Prerequisites:
+- Java 17
+- Android SDK (`platforms;android-35`, `build-tools;35.0.0`, `ndk;26.1.10909125`)
+- Rust toolchain with `aarch64-linux-android` and `x86_64-linux-android` targets
+
+```bash
+./scripts/build-release.sh
+```
+
+Release artifacts and `SHA256SUMS` are placed in `dist/`.
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).

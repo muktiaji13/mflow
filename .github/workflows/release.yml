@@ -1,0 +1,78 @@
+name: Build & Release MFlow APK
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK 26.1.10909125 & Platform 35
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;26.1.10909125"
+
+      - name: Install Rust toolchain & Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-unknown-linux-gnu,aarch64-linux-android,x86_64-linux-android
+
+      - name: Run Rust clippy & unit tests
+        working-directory: rust
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Build stripped 16KB-aligned JNI libraries
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/26.1.10909125
+        run: ./scripts/build-rust-jni.sh
+
+      - name: Run Android unit tests & assemble APKs
+        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease --console=plain
+
+      - name: Stage release artifacts & SHA256SUMS
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            VERSION="0.1.0-ci"
+          fi
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/MFlow-v${VERSION}-debug.apk"
+          if [[ -f app/build/outputs/apk/release/app-release.apk ]]; then
+            cp app/build/outputs/apk/release/app-release.apk "dist/MFlow-v${VERSION}-release.apk"
+          else
+            APKSIGNER="${ANDROID_SDK_ROOT}/build-tools/35.0.0/apksigner"
+            keytool -genkeypair -v -keystore /tmp/ci-release.keystore -alias mflow -keyalg RSA -keysize 2048 -validity 10000 -storepass mflowpass -keypass mflowpass -dname "CN=MFlow,O=Mukutist,C=ID"
+            "${APKSIGNER}" sign --ks /tmp/ci-release.keystore --ks-pass pass:mflowpass --key-pass pass:mflowpass --out "dist/MFlow-v${VERSION}-release.apk" app/build/outputs/apk/release/app-release-unsigned.apk
+            "${APKSIGNER}" verify "dist/MFlow-v${VERSION}-release.apk"
+          fi
+          (cd dist && sha256sum MFlow-* > SHA256SUMS)
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/MFlow-*.apk
+            dist/SHA256SUMS
+          generate_release_notes: true

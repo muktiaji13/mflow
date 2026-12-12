@@ -1,0 +1,12 @@
+.gradle/
+build/
+app/build/
+local.properties
+*.keystore
+*.jks
+rust/target/
+dist/
+.idea/
+*.iml
+.DS_Store
+.superpowers/
