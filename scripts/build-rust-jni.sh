@@ -15,7 +15,7 @@ if [[ ! -x "${STRIP_BIN}" ]]; then
   STRIP_BIN="$(command -v llvm-strip || command -v strip)"
 fi
 if [[ ! -x "${READELF_BIN}" ]]; then
-  READELF_BIN="$(command -v llvm-readelf || command -v readelf)"
+  READELF_BIN="$(command -v llvm-readelf || command -v readelf || true)"
 fi
 
 REMAP_FLAGS="--remap-path-prefix=${ROOT_DIR}=/src --remap-path-prefix=${HOME}/.cargo=/cargo --remap-path-prefix=${HOME}/.rustup=/rustup --remap-path-prefix=${HOME}=/home/builder"
@@ -72,10 +72,10 @@ build_android_target() {
 
   if [[ -n "${READELF_BIN:-}" && -x "${READELF_BIN}" ]]; then
     local align_ok
-    align_ok="$("${READELF_BIN}" -l "${out_dir}/libmflow_core.so" | awk '/LOAD/ {print $NF}' | grep -c '0x4000' || true)"
+    align_ok="$("${READELF_BIN}" -W -l "${out_dir}/libmflow_core.so" | awk '/LOAD/ {print $NF}' | grep -c '0x4000' || true)"
     if [[ "${align_ok}" -eq 0 ]]; then
       echo "ERROR: ${out_dir}/libmflow_core.so LOAD segments are not 16 KB aligned (0x4000)"
-      "${READELF_BIN}" -l "${out_dir}/libmflow_core.so" | grep -E 'LOAD|Align'
+      "${READELF_BIN}" -W -l "${out_dir}/libmflow_core.so" | grep -E 'LOAD|Align'
       exit 1
     fi
   fi
