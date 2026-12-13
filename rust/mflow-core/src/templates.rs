@@ -140,17 +140,23 @@ pub fn default_templates() -> Vec<WorkflowDocument> {
         id: "tpl-device-snapshot".to_string(),
         name: "Device Telemetry Snapshot".to_string(),
         workflow_version: "0.1.0".to_string(),
-        description: "Reads Android battery & network telemetry and archives a JSON report.".to_string(),
+        description: "Reads Android battery & network telemetry and archives a JSON report."
+            .to_string(),
         category_group: "Device".to_string(),
         enabled: true,
         nodes: vec![
             make_node("d1", "trigger.manual", "Manual Check", json!({})),
             make_node("d2", "android.device_info", "Read Telemetry", json!({})),
-            make_node("d3", "file.write", "Save Snapshot", json!({
-                "path": "device-snapshot.json",
-                "content": "{{d2.info}}",
-                "append": false
-            })),
+            make_node(
+                "d3",
+                "file.write",
+                "Save Snapshot",
+                json!({
+                    "path": "device-snapshot.json",
+                    "content": "{{d2.info}}",
+                    "append": false
+                }),
+            ),
         ],
         connections: vec![
             edge("dc1", "d1", "trigger", "d2", "in"),
@@ -165,5 +171,133 @@ pub fn default_templates() -> Vec<WorkflowDocument> {
         ]),
     };
 
-    vec![api_flow, share_flow, device_flow]
+    let webhook_flow = WorkflowDocument {
+        schema_version: FLOW_SCHEMA_VERSION,
+        id: "tpl-webhook-alert".to_string(),
+        name: "Webhook Alert (Discord / Telegram)".to_string(),
+        workflow_version: "0.1.0".to_string(),
+        description: "Reads Android battery/network telemetry and sends a formatted Discord, Slack, or Telegram webhook notification.".to_string(),
+        category_group: "Integrations & Webhooks".to_string(),
+        enabled: true,
+        nodes: vec![
+            make_node("w1", "trigger.manual", "Manual Trigger", json!({})),
+            make_node("w2", "android.device_info", "Read Battery", json!({})),
+            make_node("w3", "notify.webhook", "Send Webhook Alert", json!({
+                "preset": "discord",
+                "url": "https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN",
+                "secret_token": "",
+                "message": "MFlow device status - Battery {{w2.battery_pct}}% | {{w2.info}}",
+                "extra_json": "{}"
+            })),
+            make_node("w4", "android.notification", "Confirm Sent", json!({
+                "title": "Webhook Sent",
+                "body": "Status {{w3.status}} posted"
+            })),
+        ],
+        connections: vec![
+            edge("wc1", "w1", "trigger", "w2", "in"),
+            edge("wc2", "w2", "info", "w3", "in"),
+            edge("wc3", "w3", "status", "w4", "in"),
+        ],
+        variables: BTreeMap::new(),
+        settings: ExecutionSettings::default(),
+        layout: layout_from(&[
+            ("w1", 40.0, 90.0),
+            ("w2", 260.0, 90.0),
+            ("w3", 480.0, 90.0),
+            ("w4", 700.0, 90.0),
+        ]),
+    };
+
+    let intent_flow = WorkflowDocument {
+        schema_version: FLOW_SCHEMA_VERSION,
+        id: "tpl-api-open-app".to_string(),
+        name: "API JSON Extract & Open App Intent".to_string(),
+        workflow_version: "0.1.0".to_string(),
+        description: "Fetches JSON from GitHub/API, extracts html_url, and opens it via an Android app intent or deep link.".to_string(),
+        category_group: "Cross-App Automation".to_string(),
+        enabled: true,
+        nodes: vec![
+            make_node("a1", "trigger.manual", "Fetch Release", json!({})),
+            make_node("a2", "http.request", "GET Repo JSON", json!({
+                "method": "GET",
+                "url": "https://api.github.com/repos/muktiaji13/mflow",
+                "headers": "{\"Accept\":\"application/vnd.github+json\"}",
+                "body": "",
+                "timeout_secs": 15
+            })),
+            make_node("a3", "data.object_op", "Extract html_url", json!({
+                "source": "{{a2.json}}",
+                "path": "html_url"
+            })),
+            make_node("a4", "android.send_intent", "Open in Browser / App", json!({
+                "action": "VIEW",
+                "target_uri": "{{a3.value}}",
+                "target_package": "",
+                "mime_type": "",
+                "extras_json": "{}"
+            })),
+        ],
+        connections: vec![
+            edge("ac1", "a1", "trigger", "a2", "in"),
+            edge("ac2", "a2", "json", "a3", "object"),
+            edge("ac3", "a3", "value", "a4", "in"),
+        ],
+        variables: BTreeMap::new(),
+        settings: ExecutionSettings::default(),
+        layout: layout_from(&[
+            ("a1", 40.0, 90.0),
+            ("a2", 260.0, 90.0),
+            ("a3", 480.0, 90.0),
+            ("a4", 700.0, 90.0),
+        ]),
+    };
+
+    let share_hash_flow = WorkflowDocument {
+        schema_version: FLOW_SCHEMA_VERSION,
+        id: "tpl-share-hash-note".to_string(),
+        name: "Incoming Share -> Hash & Save".to_string(),
+        workflow_version: "0.1.0".to_string(),
+        description: "Receives text shared from another app, saves it into workspace, computes SHA-256 digest, and copies the hash.".to_string(),
+        category_group: "Cross-App Automation".to_string(),
+        enabled: true,
+        nodes: vec![
+            make_node("sh1", "trigger.share_in", "Incoming Share", json!({
+                "fallback_text": "Shared note sample"
+            })),
+            make_node("sh2", "file.write", "Save Shared Text", json!({
+                "path": "shared-note.txt",
+                "content": "{{sh1.shared_text}}",
+                "append": false
+            })),
+            make_node("sh3", "file.hash", "Hash Saved File", json!({
+                "path": "shared-note.txt"
+            })),
+            make_node("sh4", "android.clipboard_write", "Copy SHA-256", json!({
+                "text": "{{sh3.sha256}}"
+            })),
+        ],
+        connections: vec![
+            edge("shc1", "sh1", "shared_text", "sh2", "in"),
+            edge("shc2", "sh2", "path", "sh3", "in"),
+            edge("shc3", "sh3", "sha256", "sh4", "in"),
+        ],
+        variables: BTreeMap::new(),
+        settings: ExecutionSettings::default(),
+        layout: layout_from(&[
+            ("sh1", 40.0, 90.0),
+            ("sh2", 260.0, 90.0),
+            ("sh3", 480.0, 90.0),
+            ("sh4", 700.0, 90.0),
+        ]),
+    };
+
+    vec![
+        api_flow,
+        share_flow,
+        device_flow,
+        webhook_flow,
+        intent_flow,
+        share_hash_flow,
+    ]
 }

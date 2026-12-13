@@ -58,7 +58,24 @@ class WorkspaceStorage private constructor(
     fun isUsingSaf(): Boolean = activeSafRoot() != null
 
     fun listFlows(): List<StoredFlowSummary> {
-        val results = mutableListOf<StoredFlowSummary>()
+        val byId = linkedMapOf<String, StoredFlowSummary>()
+
+        // Always read internal app-private flows FIRST so stored secrets are preserved cleanly
+        val localFlowsDir = File(internalRoot, FLOW_DIR)
+        if (localFlowsDir.isDirectory) {
+            localFlowsDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.extension == "flow") {
+                    runCatching {
+                        val raw = file.readText(StandardCharsets.UTF_8)
+                        MFlowCoreBridge.json.decodeFromString(WorkflowDocument.serializer(), raw)
+                    }.getOrNull()?.let { doc ->
+                        byId[doc.id] = StoredFlowSummary(file.name, doc)
+                    }
+                }
+            }
+        }
+
+        // Only import externally added .flow documents from SAF when absent internally
         val safRoot = activeSafRoot()
         if (safRoot != null && contentResolver != null) {
             val flowsDir = safRoot.findFile(FLOW_DIR)
@@ -66,34 +83,20 @@ class WorkspaceStorage private constructor(
                 for (child in flowsDir.listFiles()) {
                     val name = child.name ?: continue
                     if (child.isFile && name.endsWith(".flow")) {
-                        val raw = readSafStream(child.uri) ?: continue
+                        val raw = runCatching { readSafStream(child.uri) }.getOrNull() ?: continue
                         runCatching {
                             MFlowCoreBridge.json.decodeFromString(WorkflowDocument.serializer(), raw)
                         }.getOrNull()?.let { doc ->
-                            results.add(StoredFlowSummary(name, doc))
+                            if (doc.id !in byId) {
+                                byId[doc.id] = StoredFlowSummary(name, doc)
+                            }
                         }
                     }
                 }
             }
         }
 
-        val localFlowsDir = File(internalRoot, FLOW_DIR)
-        if (localFlowsDir.isDirectory) {
-            val existingIds = results.map { it.document.id }.toSet()
-            localFlowsDir.listFiles()?.forEach { file ->
-                if (file.isFile && file.extension == "flow") {
-                    runCatching {
-                        val raw = file.readText(StandardCharsets.UTF_8)
-                        MFlowCoreBridge.json.decodeFromString(WorkflowDocument.serializer(), raw)
-                    }.getOrNull()?.let { doc ->
-                        if (doc.id !in existingIds) {
-                            results.add(StoredFlowSummary(file.name, doc))
-                        }
-                    }
-                }
-            }
-        }
-        return results.sortedBy { it.document.name.lowercase() }
+        return byId.values.sortedBy { it.document.name.lowercase() }
     }
 
     fun saveFlow(doc: WorkflowDocument): String {
@@ -264,8 +267,9 @@ class WorkspaceStorage private constructor(
             require(file.length() <= 16L * 1024L * 1024L) {
                 "File exceeds 16 MiB limit."
             }
-            contentResolver.openInputStream(file.uri)?.use { return it.readBytes() }
-                ?: throw IllegalStateException("Unable to open file stream: $relativePath")
+            contentResolver.openInputStream(file.uri)?.use {
+                return readBoundedStreamBytes(it, 16L * 1024L * 1024L)
+            } ?: throw IllegalStateException("Unable to open file stream: $relativePath")
         }
 
         val target = resolveLocalFile(segments)
@@ -315,12 +319,25 @@ class WorkspaceStorage private constructor(
     private fun readSafStream(uri: Uri): String? {
         val resolver = contentResolver ?: return null
         return resolver.openInputStream(uri)?.use { stream ->
-            val bytes = stream.readBytes()
-            require(bytes.size <= MAX_TEXT_READ_BYTES) {
-                "File exceeds 4 MiB read limit."
-            }
+            val bytes = readBoundedStreamBytes(stream, MAX_TEXT_READ_BYTES.toLong())
             bytes.toString(StandardCharsets.UTF_8)
         }
+    }
+
+    private fun readBoundedStreamBytes(stream: java.io.InputStream, maxBytes: Long): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            total += n
+            require(total <= maxBytes) {
+                "File exceeds maximum read limit of $maxBytes bytes."
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private fun writeSafFile(parent: DocumentFile, fileName: String, bytes: ByteArray, append: Boolean) {

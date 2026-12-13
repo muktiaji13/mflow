@@ -1,15 +1,13 @@
 package com.mukutist.mflow.engine
 
-import java.net.URLDecoder
-import java.nio.charset.StandardCharsets
-
 object SafePath {
     private val CONTROL_CHAR_RANGE = '\u0000'..'\u001F'
 
     /**
      * Validates and normalizes a relative path within the MFlow workspace.
-     * Rejects parent traversals, dot segments, encoded traversals (%2e%2e), backslashes,
-     * duplicate slashes, leading slashes, NUL/control characters, and empty paths.
+     * Rejects parent traversals, dot segments, encoded traversals (%2e/%2f/%5c),
+     * backslashes, duplicate slashes, leading slashes, and NUL/control characters,
+     * while preserving valid '%' literals in filenames (e.g. "report_50%.txt").
      */
     fun normalizeRelative(rawPath: String): String {
         require(rawPath.isNotBlank()) { "Path cannot be empty." }
@@ -17,16 +15,10 @@ object SafePath {
             "Path contains illegal control characters."
         }
         val lower = rawPath.lowercase()
-        require(!lower.contains("%2e") && !lower.contains("%2f") && !lower.contains("%5c")) {
+        require(!lower.contains("%2e") && !lower.contains("%2f") && !lower.contains("%5c") && !lower.contains("%00")) {
             "Encoded path traversal sequences are not allowed."
         }
-        val decoded = runCatching {
-            URLDecoder.decode(rawPath, StandardCharsets.UTF_8.name())
-        }.getOrElse {
-            throw IllegalArgumentException("Malformed URL-encoded path.")
-        }
         checkSegmentsValid(rawPath)
-        checkSegmentsValid(decoded)
         return rawPath.trim()
     }
 

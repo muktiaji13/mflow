@@ -19,7 +19,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -107,6 +109,9 @@ class WorkflowRunner(
         val nodeMap = doc.nodes.associateBy { it.id }
         val secretValues = mutableListOf<String>()
         val runtimeVars = mutableMapOf<String, JsonElement>()
+        val effectiveSettings = doc.settings.copy(
+            httpsOnly = doc.settings.httpsOnly || (preferences?.httpsOnlyDefault == true),
+        )
 
         for ((name, variable) in doc.variables) {
             val overrideSecret = if (variable.secret) {
@@ -132,17 +137,124 @@ class WorkflowRunner(
                     secretValues.add(rawVal)
                 }
             }
+            if (node.typeId == "notify.webhook") {
+                val hookToken = (node.params["secret_token"] as? JsonPrimitive)?.content.orEmpty()
+                if (hookToken.isNotEmpty() && !hookToken.contains("{{")) {
+                    secretValues.add(hookToken)
+                }
+            }
         }
 
         val nodeOutputs = mutableMapOf<String, JsonObject>()
         var lastOutput: JsonObject = buildJsonObject {}
-        val activeNodes = plan.entry_nodesSet(plan.entryNodes)
+        val matchingEntries = doc.nodes
+            .filter { it.id in plan.entryNodes && it.typeId == "trigger.$triggerKind" }
+            .map { it.id }
+        val activeNodes = (if (matchingEntries.isNotEmpty()) matchingEntries else plan.entryNodes).toMutableSet()
+        val requiredPortsByNode = doc.connections.groupBy { it.toNode }
+            .mapValues { (_, list) -> list.map { it.toPort }.toSet() }
+        val activatedPortsByNode = mutableMapOf<String, MutableSet<String>>()
+        val loopHandledNodes = mutableSetOf<String>()
         var overallStatus = "SUCCESS"
+
+        fun isNodeActivated(node: com.mukutist.mflow.model.NodeInstance): Boolean {
+            if (node.id !in activeNodes) return false
+            if (node.typeId.startsWith("trigger.")) return true
+            val required = requiredPortsByNode[node.id].orEmpty()
+            return required.isEmpty() || (activatedPortsByNode[node.id]?.containsAll(required) == true)
+        }
+
+        suspend fun runSingleNode(node: com.mukutist.mflow.model.NodeInstance): NodeExecutionOutcome? {
+            nodeStates[node.id] = NodeRunState.RUNNING
+            emitProgress(isRunning = true, status = "RUNNING")
+
+            val stepStart = System.currentTimeMillis()
+            val ctxJson = buildJsonObject {
+                nodeOutputs.forEach { (k, v) -> put(k, v) }
+                put("prev", lastOutput)
+                put("vars", JsonObject(runtimeVars))
+            }
+
+            val timeoutSecs = node.timeoutSecs ?: effectiveSettings.perNodeTimeoutSecs
+            var attempt = 0
+            var outcome: NodeExecutionOutcome? = null
+            var lastErr: Throwable? = null
+
+            while (attempt <= node.retryCount) {
+                try {
+                    outcome = withTimeout(timeoutSecs.coerceIn(1L, 300L) * 1000L) {
+                        nodeExecutor.executeNode(
+                            node = node,
+                            contextJson = ctxJson,
+                            variables = runtimeVars,
+                            settings = effectiveSettings,
+                            sharedTriggerText = sharedTriggerText,
+                        )
+                    }
+                    lastErr = null
+                    break
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    lastErr = t
+                    attempt++
+                }
+            }
+
+            val duration = System.currentTimeMillis() - stepStart
+            return if (outcome != null && lastErr == null) {
+                nodeOutputs[node.id] = outcome.output
+                lastOutput = outcome.output
+                nodeStates[node.id] = NodeRunState.SUCCESS
+
+                if (node.typeId == "data.set_var") {
+                    val isSec = (node.params["secret"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() == true
+                    val vName = (node.params["name"] as? JsonPrimitive)?.content.orEmpty()
+                    val stored = (runtimeVars[vName] as? JsonPrimitive)?.content.orEmpty()
+                    if (isSec && stored.isNotEmpty()) {
+                        secretValues.add(stored)
+                    }
+                }
+
+                val redactedOut = MFlowCoreBridge.redactSecrets(outcome.output, secretValues).toString()
+                logs.add(
+                    NodeExecutionLog(
+                        nodeId = node.id,
+                        nodeName = node.name,
+                        typeId = node.typeId,
+                        state = NodeRunState.SUCCESS,
+                        durationMs = duration,
+                        outputPreview = redactedOut.take(360),
+                    ),
+                )
+                outcome
+            } else {
+                val errMsg = redactPlainText(lastErr?.message ?: "Node execution error", secretValues)
+                nodeStates[node.id] = NodeRunState.FAILED
+                logs.add(
+                    NodeExecutionLog(
+                        nodeId = node.id,
+                        nodeName = node.name,
+                        typeId = node.typeId,
+                        state = NodeRunState.FAILED,
+                        durationMs = duration,
+                        outputPreview = "",
+                        error = errMsg,
+                    ),
+                )
+                if (!node.continueOnError) {
+                    overallStatus = "FAILED"
+                }
+                null
+            }
+        }
 
         try {
             for (nodeId in plan.orderedNodes) {
+                if (overallStatus == "FAILED") break
+                if (nodeId in loopHandledNodes) continue
                 val node = nodeMap[nodeId] ?: continue
-                if (nodeId !in activeNodes) {
+                if (!isNodeActivated(node)) {
                     nodeStates[nodeId] = NodeRunState.SKIPPED
                     logs.add(
                         NodeExecutionLog(
@@ -158,95 +270,114 @@ class WorkflowRunner(
                     continue
                 }
 
-                nodeStates[nodeId] = NodeRunState.RUNNING
-                emitProgress(isRunning = true, status = "RUNNING")
-
-                val stepStart = System.currentTimeMillis()
-                val ctxJson = buildJsonObject {
-                    nodeOutputs.forEach { (k, v) -> put(k, v) }
-                    put("prev", lastOutput)
-                    put("vars", JsonObject(runtimeVars))
+                val outcome = runSingleNode(node)
+                if (outcome == null) {
+                    if (overallStatus == "FAILED") break
+                    emitProgress(isRunning = true, status = "RUNNING")
+                    continue
                 }
 
-                val timeoutSecs = node.timeoutSecs ?: doc.settings.perNodeTimeoutSecs
-                var attempt = 0
-                var outcome: NodeExecutionOutcome? = null
-                var lastErr: Throwable? = null
+                if (node.typeId == "logic.for_each") {
+                    val allEdges = plan.outgoingEdges[nodeId].orEmpty()
+                    val itemEdges = allEdges.filter { it.fromPort == "item" }
+                    val doneEdges = allEdges.filter { it.fromPort == "done" }
+                    if (itemEdges.isNotEmpty()) {
+                        val doneReachable = collectReachableNodes(
+                            doneEdges.map { it.toNode },
+                            plan.outgoingEdges,
+                            emptySet(),
+                        )
+                        val bodySet = collectReachableNodes(
+                            itemEdges.map { it.toNode },
+                            plan.outgoingEdges,
+                            doneReachable,
+                        )
+                        val loopBody = plan.orderedNodes.filter { it in bodySet }
+                        loopHandledNodes.addAll(loopBody)
 
-                while (attempt <= node.retryCount) {
-                    try {
-                        outcome = withTimeout(timeoutSecs.coerceIn(1L, 300L) * 1000L) {
-                            nodeExecutor.executeNode(
-                                node = node,
-                                contextJson = ctxJson,
-                                variables = runtimeVars,
-                                settings = doc.settings,
-                                sharedTriggerText = sharedTriggerText,
-                            )
-                        }
-                        lastErr = null
-                        break
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        lastErr = t
-                        attempt++
-                    }
-                }
+                        val items = (outcome.output["items"] as? JsonArray)?.toList().orEmpty()
+                        if (items.isEmpty()) {
+                            for (bodyId in loopBody) {
+                                nodeMap[bodyId]?.let { bn ->
+                                    nodeStates[bodyId] = NodeRunState.SKIPPED
+                                    logs.add(
+                                        NodeExecutionLog(
+                                            nodeId = bn.id,
+                                            nodeName = bn.name,
+                                            typeId = bn.typeId,
+                                            state = NodeRunState.SKIPPED,
+                                            durationMs = 0L,
+                                            outputPreview = "ForEach empty",
+                                        ),
+                                    )
+                                }
+                            }
+                        } else {
+                            val baseLoopOut = outcome.output.toMutableMap()
+                            for ((idx, itemElem) in items.withIndex()) {
+                                val iterOut = baseLoopOut.toMutableMap().apply {
+                                    put("item", itemElem)
+                                    put("index", JsonPrimitive(idx))
+                                    put("output", JsonPrimitive(displayElem(itemElem)))
+                                }
+                                val iterObj = JsonObject(iterOut)
+                                nodeOutputs[nodeId] = iterObj
+                                lastOutput = iterObj
 
-                val duration = System.currentTimeMillis() - stepStart
-                if (outcome != null && lastErr == null) {
-                    nodeOutputs[nodeId] = outcome.output
-                    lastOutput = outcome.output
-                    nodeStates[nodeId] = NodeRunState.SUCCESS
+                                val iterActive = mutableSetOf<String>()
+                                val iterPorts = mutableMapOf<String, MutableSet<String>>()
+                                for (edge in itemEdges) {
+                                    iterActive.add(edge.toNode)
+                                    iterPorts.getOrPut(edge.toNode) { mutableSetOf() }.add(edge.toPort)
+                                }
 
-                    // Track newly stored secret variable values dynamically
-                    if (node.typeId == "data.set_var") {
-                        val isSec = (node.params["secret"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() == true
-                        val vName = (node.params["name"] as? JsonPrimitive)?.content.orEmpty()
-                        val stored = (runtimeVars[vName] as? JsonPrimitive)?.content.orEmpty()
-                        if (isSec && stored.isNotEmpty()) {
-                            secretValues.add(stored)
-                        }
-                    }
-
-                    val redactedOut = MFlowCoreBridge.redactSecrets(outcome.output, secretValues).toString()
-                    logs.add(
-                        NodeExecutionLog(
-                            nodeId = node.id,
-                            nodeName = node.name,
-                            typeId = node.typeId,
-                            state = NodeRunState.SUCCESS,
-                            durationMs = duration,
-                            outputPreview = redactedOut.take(360),
-                        ),
-                    )
-
-                    if (!outcome.shouldStopBranch) {
-                        val edges = plan.outgoingEdges[nodeId].orEmpty()
-                        for (edge in edges) {
-                            if (outcome.activeOutPort == null || edge.fromPort == outcome.activeOutPort) {
-                                activeNodes.add(edge.toNode)
+                                for (bodyId in loopBody) {
+                                    if (overallStatus == "FAILED") break
+                                    val bn = nodeMap[bodyId] ?: continue
+                                    val req = requiredPortsByNode[bodyId].orEmpty()
+                                    val gotPorts = (iterPorts[bodyId] ?: emptySet()) +
+                                        (activatedPortsByNode[bodyId] ?: emptySet())
+                                    if (bodyId !in iterActive || (req.isNotEmpty() && !gotPorts.containsAll(req))) {
+                                        nodeStates[bodyId] = NodeRunState.SKIPPED
+                                        continue
+                                    }
+                                    val bodyOutcome = runSingleNode(bn) ?: continue
+                                    if (!bodyOutcome.shouldStopBranch) {
+                                        for (edge in plan.outgoingEdges[bodyId].orEmpty()) {
+                                            if (bodyOutcome.activeOutPort == null || edge.fromPort == bodyOutcome.activeOutPort) {
+                                                if (edge.toNode in bodySet) {
+                                                    iterActive.add(edge.toNode)
+                                                    iterPorts.getOrPut(edge.toNode) { mutableSetOf() }.add(edge.toPort)
+                                                } else {
+                                                    activeNodes.add(edge.toNode)
+                                                    activatedPortsByNode.getOrPut(edge.toNode) { mutableSetOf() }.add(edge.toPort)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (overallStatus == "FAILED") break
                             }
                         }
+                        if (!outcome.shouldStopBranch) {
+                            for (edge in doneEdges) {
+                                activeNodes.add(edge.toNode)
+                                activatedPortsByNode.getOrPut(edge.toNode) { mutableSetOf() }.add(edge.toPort)
+                            }
+                        }
+                    } else if (!outcome.shouldStopBranch) {
+                        for (edge in allEdges) {
+                            activeNodes.add(edge.toNode)
+                            activatedPortsByNode.getOrPut(edge.toNode) { mutableSetOf() }.add(edge.toPort)
+                        }
                     }
-                } else {
-                    val errMsg = redactPlainText(lastErr?.message ?: "Node execution error", secretValues)
-                    nodeStates[nodeId] = NodeRunState.FAILED
-                    logs.add(
-                        NodeExecutionLog(
-                            nodeId = node.id,
-                            nodeName = node.name,
-                            typeId = node.typeId,
-                            state = NodeRunState.FAILED,
-                            durationMs = duration,
-                            outputPreview = "",
-                            error = errMsg,
-                        ),
-                    )
-                    if (!node.continueOnError) {
-                        overallStatus = "FAILED"
-                        break
+                } else if (!outcome.shouldStopBranch) {
+                    val edges = plan.outgoingEdges[nodeId].orEmpty()
+                    for (edge in edges) {
+                        if (outcome.activeOutPort == null || edge.fromPort == outcome.activeOutPort) {
+                            activeNodes.add(edge.toNode)
+                            activatedPortsByNode.getOrPut(edge.toNode) { mutableSetOf() }.add(edge.toPort)
+                        }
                     }
                 }
                 emitProgress(isRunning = true, status = "RUNNING")
@@ -314,6 +445,30 @@ class WorkflowRunner(
         return out
     }
 
-    private fun com.mukutist.mflow.model.ExecutionPlan.entry_nodesSet(items: List<String>): MutableSet<String> =
-        items.toMutableSet()
+    private fun collectReachableNodes(
+        seeds: List<String>,
+        outgoing: Map<String, List<com.mukutist.mflow.model.PlannedEdge>>,
+        stopSet: Set<String>,
+    ): Set<String> {
+        val visited = linkedSetOf<String>()
+        val queue = ArrayDeque<String>()
+        for (s in seeds) {
+            if (s !in stopSet && visited.add(s)) queue.addLast(s)
+        }
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            for (edge in outgoing[cur].orEmpty()) {
+                if (edge.toNode !in stopSet && visited.add(edge.toNode)) {
+                    queue.addLast(edge.toNode)
+                }
+            }
+        }
+        return visited
+    }
+
+    private fun displayElem(el: JsonElement): String = when (el) {
+        is JsonNull -> ""
+        is JsonPrimitive -> el.content
+        else -> el.toString()
+    }
 }

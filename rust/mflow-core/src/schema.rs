@@ -48,8 +48,16 @@ pub struct NodePosition {
 #[serde(default)]
 pub struct CanvasGroup {
     pub id: String,
+    #[serde(alias = "title", alias = "name")]
     pub label: String,
+    #[serde(alias = "color_hex")]
     pub color: String,
+    #[serde(alias = "w")]
+    pub width: f64,
+    #[serde(alias = "h")]
+    pub height: f64,
+    pub x: f64,
+    pub y: f64,
     pub node_ids: Vec<String>,
 }
 

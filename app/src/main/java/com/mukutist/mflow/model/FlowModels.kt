@@ -95,6 +95,10 @@ data class CanvasGroup(
     val id: String = "",
     val label: String = "",
     val color: String = "",
+    val width: Double = 0.0,
+    val height: Double = 0.0,
+    val x: Double = 0.0,
+    val y: Double = 0.0,
     @SerialName("node_ids") val nodeIds: List<String> = emptyList(),
 )
 

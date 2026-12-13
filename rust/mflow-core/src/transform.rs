@@ -63,9 +63,9 @@ pub fn eval_transform(req: TransformRequest) -> Result<Value, String> {
         TransformRequest::JsonParse { text } => {
             serde_json::from_str::<Value>(&text).map_err(|e| format!("Invalid JSON: {e}"))
         }
-        TransformRequest::JsonExtract { value, path } => {
-            Ok(extract_dot_path(&value, &path).cloned().unwrap_or(Value::Null))
-        }
+        TransformRequest::JsonExtract { value, path } => Ok(extract_dot_path(&value, &path)
+            .cloned()
+            .unwrap_or(Value::Null)),
         TransformRequest::RegexMatch {
             input,
             pattern,
@@ -223,9 +223,18 @@ fn redact_string(s: &mut String, secret_values: &[String]) {
             *s = s.replace(secret.as_str(), "[REDACTED]");
         }
     }
-    if let Some(idx) = s.to_ascii_lowercase().find("bearer ") {
-        let prefix = &s[..idx + 7];
-        *s = format!("{prefix}[REDACTED]");
+    let mut search_from = 0usize;
+    while let Some(rel_idx) = s[search_from..].to_ascii_lowercase().find("bearer ") {
+        let token_start = search_from + rel_idx + 7;
+        let token_len = s[token_start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ']'))
+            .unwrap_or_else(|| s.len() - token_start);
+        if token_len > 0 && &s[token_start..token_start + token_len] != "[REDACTED]" {
+            s.replace_range(token_start..token_start + token_len, "[REDACTED]");
+            search_from = token_start + "[REDACTED]".len();
+        } else {
+            search_from = token_start + token_len;
+        }
     }
 }
 
@@ -251,7 +260,10 @@ fn redact_value(value: &mut Value, secret_values: &[String]) {
 }
 
 fn strip_export_secrets(workflow: &mut Value) {
-    if let Some(vars) = workflow.get_mut("variables").and_then(|v| v.as_object_mut()) {
+    if let Some(vars) = workflow
+        .get_mut("variables")
+        .and_then(|v| v.as_object_mut())
+    {
         for (_name, entry) in vars.iter_mut() {
             let is_secret = entry
                 .get("secret")
@@ -266,7 +278,12 @@ fn strip_export_secrets(workflow: &mut Value) {
     }
     if let Some(nodes) = workflow.get_mut("nodes").and_then(|v| v.as_array_mut()) {
         for node in nodes {
-            if node.get("type_id").and_then(|v| v.as_str()) == Some("data.set_var") {
+            let type_id = node
+                .get("type_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if type_id == "data.set_var" {
                 let is_secret = node
                     .get("params")
                     .and_then(|p| p.get("secret"))
@@ -275,6 +292,33 @@ fn strip_export_secrets(workflow: &mut Value) {
                 if is_secret {
                     if let Some(params) = node.get_mut("params").and_then(|p| p.as_object_mut()) {
                         params.insert("value".to_string(), Value::String(String::new()));
+                    }
+                }
+            }
+            if let Some(params) = node.get_mut("params").and_then(|p| p.as_object_mut()) {
+                for (k, v) in params.iter_mut() {
+                    if is_sensitive_key(k) {
+                        *v = Value::String(String::new());
+                    }
+                }
+                if type_id == "http.request" {
+                    if let Some(raw_headers) = params.get("headers").and_then(|h| h.as_str()) {
+                        if let Ok(mut hdr_map) =
+                            serde_json::from_str::<serde_json::Map<String, Value>>(raw_headers)
+                        {
+                            let mut changed = false;
+                            for (hk, hv) in hdr_map.iter_mut() {
+                                if is_sensitive_key(hk) {
+                                    *hv = Value::String(String::new());
+                                    changed = true;
+                                }
+                            }
+                            if changed {
+                                if let Ok(scrubbed) = serde_json::to_string(&hdr_map) {
+                                    params.insert("headers".to_string(), Value::String(scrubbed));
+                                }
+                            }
+                        }
                     }
                 }
             }

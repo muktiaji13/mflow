@@ -16,7 +16,25 @@ fn param_text(key: &str, label: &str, default_val: &str, required: bool, hint: &
     }
 }
 
-fn param_multiline(key: &str, label: &str, default_val: &str, required: bool, hint: &str) -> ParamSpec {
+fn param_secret(key: &str, label: &str, required: bool, hint: &str) -> ParamSpec {
+    ParamSpec {
+        key: key.to_string(),
+        label: label.to_string(),
+        kind: ParamKind::Secret,
+        default_value: json!(""),
+        required,
+        options: Vec::new(),
+        hint: hint.to_string(),
+    }
+}
+
+fn param_multiline(
+    key: &str,
+    label: &str,
+    default_val: &str,
+    required: bool,
+    hint: &str,
+) -> ParamSpec {
     ParamSpec {
         key: key.to_string(),
         label: label.to_string(),
@@ -52,7 +70,13 @@ fn param_bool(key: &str, label: &str, default_val: bool, hint: &str) -> ParamSpe
     }
 }
 
-fn param_select(key: &str, label: &str, default_val: &str, options: &[&str], hint: &str) -> ParamSpec {
+fn param_select(
+    key: &str,
+    label: &str,
+    default_val: &str,
+    options: &[&str],
+    hint: &str,
+) -> ParamSpec {
     ParamSpec {
         key: key.to_string(),
         label: label.to_string(),
@@ -227,6 +251,24 @@ pub fn build_catalog() -> &'static [NodeSpec] {
                 vec![
                     param_text("url", "Download URL", "", true, "https://..."),
                     param_text("path", "Destination Filename", "download.bin", true, "Sanitized relative path"),
+                ],
+            ),
+            spec(
+                "notify.webhook",
+                "Webhook Alert (Discord/Slack/Telegram)",
+                "Posts formatted JSON alerts to Discord, Slack, Telegram, ntfy, or custom HTTPS webhooks.",
+                NodeCategory::Http,
+                vec![PortDef::new("in", "Message / Payload", FlowValueType::Any, false)],
+                vec![
+                    PortDef::new("status", "HTTP Status", FlowValueType::Number, false),
+                    PortDef::new("body", "Response Body", FlowValueType::String, false),
+                ],
+                vec![
+                    param_select("preset", "Webhook Service", "discord", &["custom", "discord", "slack", "telegram", "ntfy"], "Payload format"),
+                    param_text("url", "Webhook URL", "https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN", true, "HTTP/HTTPS endpoint"),
+                    param_secret("secret_token", "Bearer Token (Redacted)", false, "Optional Bearer token"),
+                    param_multiline("message", "Message Template", "MFlow notification: {{prev.output}}", false, "Supports {{node.field}}"),
+                    param_multiline("extra_json", "Extra JSON Fields", "{}", false, "Optional extra JSON fields (e.g. chat_id for Telegram)"),
                 ],
             ),
             // Logic
@@ -449,6 +491,25 @@ pub fn build_catalog() -> &'static [NodeSpec] {
                     PortDef::new("battery_pct", "Battery %", FlowValueType::Number, false),
                 ],
                 vec![],
+            ),
+            spec(
+                "android.send_intent",
+                "Send App Intent / Deep Link",
+                "Launches another Android app, deep link, or share intent cleanly with scheme guards.",
+                NodeCategory::Android,
+                vec![PortDef::new("in", "Input", FlowValueType::Any, false)],
+                vec![
+                    PortDef::new("launched", "Launched", FlowValueType::Boolean, false),
+                    PortDef::new("uri", "Target URI", FlowValueType::String, false),
+                ],
+                vec![
+                    param_select("action", "Intent Action", "VIEW", &["VIEW", "SEND", "CUSTOM"], "Android intent action"),
+                    param_text("custom_action", "Custom Action (when CUSTOM)", "", false, "e.g. org.example.ACTION"),
+                    param_text("target_uri", "Target URI / Deep Link", "https://example.com", false, "HTTPS, app:// deep link, mailto:, tel: (file/javascript blocked)"),
+                    param_text("target_package", "Target Package (optional)", "", false, "Optional explicit app package ID"),
+                    param_text("mime_type", "MIME Type", "text/plain", false, "Optional MIME type for SEND"),
+                    param_multiline("extras_json", "Extras (JSON Object)", "{}", false, "Optional JSON extras map"),
+                ],
             ),
         ]
     })

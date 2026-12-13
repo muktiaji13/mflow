@@ -32,18 +32,22 @@ class ScheduledFlowWorker(
         val executor = AndroidNodeExecutor(applicationContext, workspace)
         val runner = WorkflowRunner(executor, historyStore, prefs)
 
-        val doc = workspace.listFlows().firstOrNull { it.document.id == workflowId }?.document
-            ?: return Result.failure()
+        return try {
+            val doc = workspace.listFlows().firstOrNull { it.document.id == workflowId }?.document
+                ?: return Result.failure()
 
-        if (!doc.enabled) {
-            return Result.success()
-        }
+            if (!doc.enabled) {
+                return Result.success()
+            }
 
-        val result = runner.runBlockingSuspend(doc, triggerKind = "schedule")
-        return if (result.overallStatus == "SUCCESS") {
-            Result.success()
-        } else {
-            Result.failure()
+            val result = runner.runBlockingSuspend(doc, triggerKind = "schedule")
+            if (result.overallStatus == "SUCCESS") {
+                Result.success()
+            } else {
+                Result.failure()
+            }
+        } finally {
+            historyStore.close()
         }
     }
 

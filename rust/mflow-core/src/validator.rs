@@ -59,10 +59,7 @@ pub fn validate_workflow(doc: &WorkflowDocument) -> ValidationReport {
         match find_node_spec(&node.type_id) {
             None => errors.push(ValidationIssue {
                 node_id: Some(node.id.clone()),
-                message: format!(
-                    "Node type '{}' is not supported in MFlow v1.",
-                    node.type_id
-                ),
+                message: format!("Node type '{}' is not supported in MFlow v1.", node.type_id),
             }),
             Some(spec) => {
                 for param in &spec.params {
@@ -100,6 +97,21 @@ pub fn validate_workflow(doc: &WorkflowDocument) -> ValidationReport {
                         secs
                     ),
                 });
+            }
+        }
+
+        if node.type_id == "android.send_intent" {
+            if let Some(uri) = node.params.get("target_uri").and_then(|v| v.as_str()) {
+                let lower = uri.trim().to_ascii_lowercase();
+                if lower.starts_with("javascript:") || lower.starts_with("file:") {
+                    errors.push(ValidationIssue {
+                        node_id: Some(node.id.clone()),
+                        message: format!(
+                            "Blocked unsafe URI scheme in android.send_intent on '{}'.",
+                            node.name
+                        ),
+                    });
+                }
             }
         }
     }

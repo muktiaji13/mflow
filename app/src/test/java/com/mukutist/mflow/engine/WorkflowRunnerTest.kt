@@ -170,4 +170,89 @@ class WorkflowRunnerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun hashesBinaryBytesAccuratelyRunsForEachLoopAndPostsWebhook() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
+        server.start()
+
+        val tempDir = Files.createTempDirectory("mflow-loop").toFile()
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dbName = "runner_loop_${System.nanoTime()}.db"
+        val historyStore = ExecutionHistoryStore(ctx, dbName)
+        try {
+            val ws = WorkspaceStorage.forLocalDir(tempDir)
+            val rawBinary = byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00, 0x01)
+            ws.writeBytes("raw.bin", rawBinary, append = false)
+
+            val runner = WorkflowRunner(AndroidNodeExecutor(ctx, ws), historyStore)
+            val doc = WorkflowDocument(
+                id = "wf-bin-loop",
+                name = "Binary Hash, ForEach & Webhook",
+                nodes = listOf(
+                    NodeInstance(id = "t1", typeId = "trigger.manual", name = "Start"),
+                    NodeInstance(
+                        id = "h1",
+                        typeId = "file.hash",
+                        name = "Hash Binary",
+                        params = mapOf("path" to JsonPrimitive("raw.bin")),
+                    ),
+                    NodeInstance(
+                        id = "fe1",
+                        typeId = "logic.for_each",
+                        name = "Iterate Items",
+                        params = mapOf("items_expr" to JsonPrimitive("""["alpha","beta"]""")),
+                    ),
+                    NodeInstance(
+                        id = "w1",
+                        typeId = "file.write",
+                        name = "Append Item",
+                        params = mapOf(
+                            "path" to JsonPrimitive("loop_items.txt"),
+                            "content" to JsonPrimitive("{{fe1.index}}:{{fe1.item}}\n"),
+                            "append" to JsonPrimitive(true),
+                        ),
+                    ),
+                    NodeInstance(
+                        id = "wh1",
+                        typeId = "notify.webhook",
+                        name = "Notify Webhook",
+                        params = mapOf(
+                            "preset" to JsonPrimitive("discord"),
+                            "url" to JsonPrimitive(server.url("/webhook").toString()),
+                            "secret_token" to JsonPrimitive("hook-secret-abc"),
+                            "message" to JsonPrimitive("sha={{h1.sha256}}"),
+                        ),
+                    ),
+                ),
+                connections = listOf(
+                    Connection("c1", "t1", "trigger", "h1", "in"),
+                    Connection("c2", "h1", "sha256", "fe1", "items"),
+                    Connection("c3", "fe1", "item", "w1", "in"),
+                    Connection("c4", "fe1", "done", "wh1", "in"),
+                ),
+            )
+
+            val progress = runner.runBlockingSuspend(doc)
+            assertEquals("SUCCESS", progress.overallStatus)
+            assertEquals("0:alpha\n1:beta\n", ws.readText("loop_items.txt"))
+
+            // Expected SHA-256 of raw byte array [FF, FE, 00, 01] (NOT UTF-8 replacement bytes!)
+            val expectedHex = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(rawBinary)
+                .joinToString("") { "%02x".format(it) }
+            val req = server.takeRequest()
+            val reqBody = req.body.readUtf8()
+            assertTrue("Expected exact binary SHA-256 in webhook body, got $reqBody", reqBody.contains(expectedHex))
+            assertEquals("Bearer hook-secret-abc", req.getHeader("Authorization"))
+            val savedRun = historyStore.recentRuns(limit = 1).first()
+            assertFalse(savedRun.summaryJson.contains("hook-secret-abc"))
+        } finally {
+            server.shutdown()
+            historyStore.close()
+            ctx.deleteDatabase(dbName)
+            tempDir.deleteRecursively()
+        }
+    }
 }

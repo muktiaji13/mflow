@@ -32,6 +32,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.mukutist.mflow.model.NodeInstance
 import com.mukutist.mflow.model.NodeSpec
@@ -197,6 +199,7 @@ fun InspectorSheet(
 
                     else -> {
                         val strVal = displayParam(curElem)
+                        val isSecret = param.kind == ParamKind.SECRET
                         OutlinedTextField(
                             value = strVal,
                             onValueChange = { next ->
@@ -210,8 +213,17 @@ fun InspectorSheet(
                             supportingText = if (param.hint.isNotBlank()) {
                                 { Text(param.hint) }
                             } else null,
+                            visualTransformation = if (isSecret) {
+                                PasswordVisualTransformation()
+                            } else {
+                                VisualTransformation.None
+                            },
                             minLines = if (param.kind == ParamKind.MULTILINE) 3 else 1,
-                            maxLines = if (param.kind == ParamKind.MULTILINE) 6 else 2,
+                            maxLines = when {
+                                param.kind == ParamKind.MULTILINE -> 6
+                                isSecret -> 1
+                                else -> 2
+                            },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }

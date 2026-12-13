@@ -23,6 +23,7 @@ class StorageSafetyTest {
     fun safePathBlocksTraversalAndEncodedBypass() {
         assertEquals("reports/out.txt", SafePath.normalizeRelative("reports/out.txt"))
         assertEquals("notes.txt", SafePath.normalizeRelative("notes.txt"))
+        assertEquals("reports/discount_50%.txt", SafePath.normalizeRelative("reports/discount_50%.txt"))
 
         val invalid = listOf(
             "",

@@ -106,17 +106,18 @@ fun FlowCanvas(
 
     fun nodeWorldPos(nodeId: String, idx: Int): Offset {
         val pos = workflow.layout.positions[nodeId]
+        val d = density.density
         return if (pos != null) {
-            Offset(pos.x.toFloat(), pos.y.toFloat())
+            Offset(pos.x.toFloat() * d, pos.y.toFloat() * d)
         } else {
-            Offset(40f + (idx % 3) * 230f, 60f + (idx / 3) * 140f)
+            Offset((40f + (idx % 3) * 230f) * d, (60f + (idx / 3) * 140f) * d)
         }
     }
 
     fun portWorldOffset(node: NodeInstance, idx: Int, isOutput: Boolean, portIndex: Int): Offset {
         val origin = nodeWorldPos(node.id, idx)
-        val x = if (isOutput) origin.x + CARD_WIDTH_DP * density.density else origin.x
-        val y = origin.y + headerPx + 10f * density.density + portIndex * portRowPx + portRowPx * 0.5f
+        val x = if (isOutput) origin.x + cardWidthPx else origin.x
+        val y = origin.y + headerPx + with(density) { 10.dp.toPx() } + portIndex * portRowPx + portRowPx * 0.5f
         return Offset(x, y)
     }
 
@@ -269,13 +270,15 @@ fun FlowCanvas(
                                 liveDragOffset += dragAmount
                             },
                             onDragEnd = {
-                                val deltaWorld = liveDragOffset / zoom
-                                var nx = (worldOrigin.x + deltaWorld.x).toDouble()
-                                var ny = (worldOrigin.y + deltaWorld.y).toDouble()
+                                val deltaDp = liveDragOffset / (zoom * density.density)
+                                val baseDpX = workflow.layout.positions[node.id]?.x ?: (40.0 + (idx % 3) * 230.0)
+                                val baseDpY = workflow.layout.positions[node.id]?.y ?: (60.0 + (idx / 3) * 140.0)
+                                var nx = baseDpX + deltaDp.x.toDouble()
+                                var ny = baseDpY + deltaDp.y.toDouble()
                                 if (snapToGrid) {
-                                    val gridPx = 20.0 * density.density
-                                    nx = (nx / gridPx).roundToInt() * gridPx
-                                    ny = (ny / gridPx).roundToInt() * gridPx
+                                    val gridDp = 20.0
+                                    nx = (nx / gridDp).roundToInt() * gridDp
+                                    ny = (ny / gridDp).roundToInt() * gridDp
                                 }
                                 liveDragOffset = Offset.Zero
                                 onMoveNode(node.id, NodePosition(nx, ny))

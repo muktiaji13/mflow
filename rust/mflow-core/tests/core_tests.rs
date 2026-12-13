@@ -98,7 +98,10 @@ fn banyux_flow_v1_schema_roundtrips_cleanly() {
     assert_eq!(doc.connections.len(), 1);
     assert!(doc.variables["api_token"].secret);
     assert_eq!(doc.settings.max_loop_iterations, 250);
-    assert_eq!(doc.layout.positions["t1"], NodePosition { x: 80.0, y: 120.0 });
+    assert_eq!(
+        doc.layout.positions["t1"],
+        NodePosition { x: 80.0, y: 120.0 }
+    );
 
     let back = serde_json::to_string(&doc).expect("serialize");
     let reparsed: WorkflowDocument = serde_json::from_str(&back).expect("reparse");
@@ -139,13 +142,15 @@ fn catalog_exposes_compatible_mobile_nodes() {
         "android.open_url",
         "android.share_text",
         "android.device_info",
+        "android.send_intent",
+        "notify.webhook",
     ] {
         assert!(
             find_node_spec(required).is_some(),
             "missing node spec: {required}"
         );
     }
-    assert!(catalog.len() >= 30);
+    assert!(catalog.len() >= 32);
 
     let logic_if = find_node_spec("logic.if").unwrap();
     assert!(logic_if.inputs.iter().any(|p| p.id == "value"));
@@ -172,8 +177,14 @@ fn validator_catches_cycles_missing_triggers_and_clamps_short_schedules() {
 
     let report = validate_workflow(&doc);
     assert!(!report.ok);
-    assert!(report.errors.iter().any(|e| e.message.to_lowercase().contains("cycle")));
-    assert!(report.errors.iter().any(|e| e.message.to_lowercase().contains("trigger")));
+    assert!(report
+        .errors
+        .iter()
+        .any(|e| e.message.to_lowercase().contains("cycle")));
+    assert!(report
+        .errors
+        .iter()
+        .any(|e| e.message.to_lowercase().contains("trigger")));
 
     let mut sched_doc = WorkflowDocument::new("Short Schedule");
     sched_doc.nodes = vec![sample_node(
@@ -199,8 +210,16 @@ fn planner_builds_deterministic_topological_order() {
     doc.nodes = vec![
         sample_node("t1", "trigger.manual", json!({})),
         sample_node("h1", "http.request", json!({"url": "https://example.com"})),
-        sample_node("i1", "logic.if", json!({"operator": "equals", "right": "200"})),
-        sample_node("w1", "file.write", json!({"path": "ok.txt", "content": "yes"})),
+        sample_node(
+            "i1",
+            "logic.if",
+            json!({"operator": "equals", "right": "200"}),
+        ),
+        sample_node(
+            "w1",
+            "file.write",
+            json!({"path": "ok.txt", "content": "yes"}),
+        ),
     ];
     doc.connections = vec![
         conn("c1", "t1", "trigger", "h1", "in"),
@@ -226,7 +245,10 @@ fn transforms_render_templates_json_regex_sha256_and_redact_secrets() {
         context: ctx.clone(),
     })
     .expect("template render");
-    assert_eq!(rendered.as_str().unwrap(), "Status 200 on prod: MFlow Ready");
+    assert_eq!(
+        rendered.as_str().unwrap(),
+        "Status 200 on prod: MFlow Ready"
+    );
 
     let extracted = eval_transform(TransformRequest::JsonExtract {
         value: ctx["http1"]["body"].clone(),
@@ -293,12 +315,52 @@ fn transforms_render_templates_json_regex_sha256_and_redact_secrets() {
     .expect("strip export secrets");
     assert_eq!(stripped["variables"]["token"]["value"], json!(""));
     assert_eq!(stripped["variables"]["token"]["secret"], json!(true));
+
+    // Bearer redaction preserves trailing text and only masks the token itself
+    let bearer_line = eval_transform(TransformRequest::RedactSecrets {
+        payload: json!({"msg": "Authorization: Bearer my-secret-jwt trailing-ok"}),
+        secret_values: vec![],
+    })
+    .expect("bearer redact");
+    assert_eq!(
+        bearer_line["msg"],
+        json!("Authorization: Bearer [REDACTED] trailing-ok")
+    );
+
+    // StripExportSecrets scrubs http.request sensitive headers and webhook secret_token
+    let mut http_sec_doc = WorkflowDocument::new("Header Secret Export");
+    http_sec_doc.nodes = vec![
+        sample_node("t1", "trigger.manual", json!({})),
+        sample_node(
+            "h1",
+            "http.request",
+            json!({"url": "https://api.example.com", "headers": "{\"Authorization\":\"Bearer secret-1\",\"Accept\":\"application/json\"}"}),
+        ),
+        sample_node(
+            "w1",
+            "notify.webhook",
+            json!({"url": "https://discord.com/api/webhooks/1/2", "secret_token": "hook-secret"}),
+        ),
+    ];
+    let stripped_http = eval_transform(TransformRequest::StripExportSecrets {
+        workflow: serde_json::to_value(&http_sec_doc).unwrap(),
+    })
+    .expect("strip http headers");
+    let h_hdrs = stripped_http["nodes"][1]["params"]["headers"]
+        .as_str()
+        .unwrap();
+    assert!(!h_hdrs.contains("secret-1"));
+    assert!(h_hdrs.contains("application/json"));
+    assert_eq!(
+        stripped_http["nodes"][2]["params"]["secret_token"],
+        json!("")
+    );
 }
 
 #[test]
 fn starter_templates_validate_cleanly() {
     let templates = default_templates();
-    assert!(templates.len() >= 3);
+    assert_eq!(templates.len(), 6);
     for tpl in templates {
         let report = validate_workflow(&tpl);
         assert!(

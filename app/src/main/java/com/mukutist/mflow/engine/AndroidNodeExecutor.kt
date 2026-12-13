@@ -38,6 +38,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
 
 data class NodeExecutionOutcome(
@@ -171,8 +172,10 @@ class AndroidNodeExecutor(
             }
             "file.hash" -> {
                 val path = resolveParamString(node, "path", contextJson)
-                val content = workspace.readBytes(path).decodeToString()
-                val hash = MFlowCoreBridge.sha256(content)
+                val bytes = workspace.readBytes(path)
+                val hash = MessageDigest.getInstance("SHA-256")
+                    .digest(bytes)
+                    .joinToString("") { "%02x".format(it) }
                 NodeExecutionOutcome(
                     output = buildJsonObject {
                         put("sha256", hash)
@@ -224,6 +227,51 @@ class AndroidNodeExecutor(
                         put("bytes", dl.bytesWritten)
                         put("status", dl.statusCode)
                         put("output", dl.savedPath)
+                    },
+                )
+            }
+            "notify.webhook" -> {
+                val url = resolveParamString(node, "url", contextJson).trim()
+                val preset = resolveParamString(node, "preset", contextJson)
+                    .trim()
+                    .lowercase()
+                    .ifBlank { "custom" }
+                val token = resolveParamString(node, "secret_token", contextJson).trim()
+                val message = resolveParamString(node, "message", contextJson)
+                val extraRaw = resolveParamString(node, "extra_json", contextJson).trim().ifBlank { "{}" }
+                val extraObj = runCatching { Json.parseToJsonElement(extraRaw) as? JsonObject }.getOrNull()
+                val payloadMap = linkedMapOf<String, JsonElement>()
+                when (preset) {
+                    "discord" -> payloadMap["content"] = JsonPrimitive(message)
+                    "slack", "telegram" -> payloadMap["text"] = JsonPrimitive(message)
+                    "ntfy" -> {
+                        payloadMap["message"] = JsonPrimitive(message)
+                        payloadMap["title"] = JsonPrimitive("MFlow")
+                    }
+                    else -> payloadMap["message"] = JsonPrimitive(message)
+                }
+                extraObj?.forEach { (k, v) -> payloadMap[k] = v }
+                val headersMap = linkedMapOf<String, JsonElement>(
+                    "Content-Type" to JsonPrimitive("application/json"),
+                )
+                if (token.isNotEmpty()) {
+                    headersMap["Authorization"] = JsonPrimitive("Bearer $token")
+                }
+                val timeout = node.params["timeout_secs"]?.jsonPrimitive?.longOrNull
+                    ?: settings.perNodeTimeoutSecs
+                val res = httpExecutor.executeRequest(
+                    method = "POST",
+                    url = url,
+                    headersJson = JsonObject(headersMap).toString(),
+                    bodyText = JsonObject(payloadMap).toString(),
+                    timeoutSecs = timeout,
+                    httpsOnly = settings.httpsOnly,
+                )
+                NodeExecutionOutcome(
+                    output = buildJsonObject {
+                        put("status", res.statusCode)
+                        put("body", res.bodyText)
+                        put("output", res.bodyText)
                     },
                 )
             }
@@ -508,6 +556,66 @@ class AndroidNodeExecutor(
                         put("info", info)
                         put("battery_pct", battery)
                         put("output", info.toString())
+                    },
+                )
+            }
+            "android.send_intent" -> {
+                val actionType = resolveParamString(node, "action", contextJson)
+                    .trim()
+                    .uppercase()
+                    .ifBlank { "VIEW" }
+                val customAction = resolveParamString(node, "custom_action", contextJson).trim()
+                val targetUri = resolveParamString(node, "target_uri", contextJson).trim()
+                val targetPkg = resolveParamString(node, "target_package", contextJson).trim()
+                val mimeType = resolveParamString(node, "mime_type", contextJson).trim()
+                val extrasRaw = resolveParamString(node, "extras_json", contextJson).trim().ifBlank { "{}" }
+
+                val parsedUri = if (targetUri.isNotEmpty()) Uri.parse(targetUri) else null
+                val scheme = parsedUri?.scheme?.lowercase()
+                if (scheme in setOf("file", "javascript", "content", "android.resource")) {
+                    throw SecurityException("Blocked unsafe URI scheme in android.send_intent: $scheme")
+                }
+
+                val intent = when (actionType) {
+                    "SEND" -> Intent(Intent.ACTION_SEND).apply {
+                        type = mimeType.ifBlank { "text/plain" }
+                        if (targetUri.isNotEmpty()) putExtra(Intent.EXTRA_TEXT, targetUri)
+                    }
+                    "CUSTOM" -> {
+                        require(customAction.isNotEmpty()) {
+                            "custom_action must not be empty when action=CUSTOM"
+                        }
+                        Intent(customAction)
+                    }
+                    else -> Intent(Intent.ACTION_VIEW)
+                }
+                if (actionType != "SEND" && parsedUri != null) {
+                    if (mimeType.isNotEmpty()) {
+                        intent.setDataAndType(parsedUri, mimeType)
+                    } else {
+                        intent.data = parsedUri
+                    }
+                }
+                if (targetPkg.isNotEmpty()) {
+                    intent.setPackage(targetPkg)
+                }
+                val extrasObj = runCatching { Json.parseToJsonElement(extrasRaw) as? JsonObject }.getOrNull()
+                extrasObj?.forEach { (k, v) ->
+                    if (v is JsonPrimitive) {
+                        when {
+                            v.booleanOrNull != null -> intent.putExtra(k, v.booleanOrNull!!)
+                            v.longOrNull != null -> intent.putExtra(k, v.longOrNull!!)
+                            else -> intent.putExtra(k, v.content)
+                        }
+                    }
+                }
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                NodeExecutionOutcome(
+                    output = buildJsonObject {
+                        put("launched", true)
+                        put("uri", targetUri)
+                        put("output", targetUri.ifEmpty { actionType })
                     },
                 )
             }
