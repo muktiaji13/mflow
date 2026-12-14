@@ -19,7 +19,7 @@ Native Android visual workflow automation built with **Kotlin + Jetpack Compose*
 
 ## Features (v0.1.0)
 
-- **Touch-First Soft Blue Node Canvas:** Drag node cards with snap-to-grid, pinch-to-zoom, pan, cubic Bezier Soft Ice Blue wires, port type compatibility checks, undo/redo, and live execution node borders.
+- **Touch-First Soft Blue Node Canvas:** Drag node cards with snap-to-grid, pinch-to-zoom, pan, cubic Bezier Soft Ice Blue wires, port type checks, undo/redo, and live execution node borders.
 - **30 Built-In Automation Nodes:**
   - **Triggers:** `trigger.manual`, `trigger.schedule` (`WorkManager`), `trigger.share_in` (Android Share Sheet)
   - **Workspace Files:** `file.list_dir`, `file.read`, `file.write`, `file.copy`, `file.delete`, `file.hash` (SHA-256)
