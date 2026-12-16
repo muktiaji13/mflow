@@ -236,10 +236,7 @@ fn mask_telegram_bot_tokens(input: &str) -> String {
             while digit_end < bytes.len() && bytes[digit_end].is_ascii_digit() {
                 digit_end += 1;
             }
-            if digit_end > after_bot
-                && digit_end + 1 < bytes.len()
-                && bytes[digit_end] == b':'
-            {
+            if digit_end > after_bot && digit_end + 1 < bytes.len() && bytes[digit_end] == b':' {
                 let mut tok_end = digit_end + 1;
                 while tok_end < bytes.len()
                     && (bytes[tok_end].is_ascii_alphanumeric()

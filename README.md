@@ -17,25 +17,25 @@ Native Android visual workflow automation built with **Kotlin + Jetpack Compose*
 
 ---
 
-## Features (v0.1.0)
+## Features (v0.1.1)
 
 - **Touch-First Soft Blue Node Canvas:** Drag node cards with snap-to-grid, pinch-to-zoom, pan, cubic Bezier Soft Ice Blue wires, port type checks, undo/redo, and live execution node borders.
-- **30 Built-In Automation Nodes:**
-  - **Triggers:** `trigger.manual`, `trigger.schedule` (`WorkManager`), `trigger.share_in` (Android Share Sheet)
+- **35+ Built-In Automation Nodes:**
+  - **Triggers:** `trigger.manual`, `trigger.schedule` (`WorkManager`), `trigger.share_in` (Android Share Sheet), `trigger.telegram_message` (Foreground Telegram Bot Listener)
   - **Workspace Files:** `file.list_dir`, `file.read`, `file.write`, `file.copy`, `file.delete`, `file.hash` (SHA-256)
-  - **HTTP / API:** `http.request` (GET/POST/PUT/PATCH/DELETE), `http.download` (with size limit & HTTPS->HTTP downgrade block)
+  - **HTTP / API & Telegram:** `http.request` (GET/POST/PUT/PATCH/DELETE), `http.download` (with size limit & HTTPS->HTTP downgrade block), `telegram.send_message`, `telegram.send_document`, `notify.webhook`
   - **Logic:** `logic.if`, `logic.switch`, `logic.delay`, `logic.for_each`, `logic.stop`
   - **Data:** `data.variable`, `data.set_var`, `data.get_var`, `data.json_parse`, `data.object_op`, `data.text_transform`, `data.regex`
-  - **Android:** `android.notification`, `android.toast`, `android.clipboard_write`, `android.clipboard_read`, `android.open_url`, `android.share_text`, `android.device_info`
-- **Portable `.flow` Schema v1:** Compatible with desktop **BANYUX Flow** `.flow` documents, stripping plaintext secret variables when exporting to shared SAF folders.
-- **SQLite Execution History & Secret Redaction:** Bounded execution log history (latest 200 runs) with automatic `[REDACTED]` masking of secrets and sensitive headers (`Authorization`, `X-API-Key`, `Cookie`).
+  - **Android:** `android.notification`, `android.toast`, `android.clipboard_write`, `android.clipboard_read`, `android.open_url`, `android.share_text`, `android.send_intent`, `android.device_info`
+- **Portable `.flow` Schema v1:** Compatible with desktop **BANYUX Flow** `.flow` documents, stripping plaintext secret variables when exporting to shared SAF folders and prompting locally for workflow tokens.
+- **SQLite Execution History & Secret Redaction:** Bounded execution log history (latest 200 runs) with automatic `[REDACTED]` masking of secrets, Telegram bot URL tokens, and sensitive headers (`Authorization`, `X-API-Key`, `Cookie`).
 
 ## Install APK
 
-Download `MFlow-v0.1.0-release.apk` (or `MFlow-v0.1.0-debug.apk` for local testing) from the GitHub Releases page and install it on Android, or via `adb`:
+Download `MFlow-v0.1.1-release.apk` (or `MFlow-v0.1.1-debug.apk` for local testing) from the GitHub Releases page and install it on Android, or via `adb`:
 
 ```bash
-adb install -r dist/MFlow-v0.1.0-release.apk
+adb install -r dist/MFlow-v0.1.1-release.apk
 ```
 
 ## Build From Source

@@ -76,10 +76,8 @@ pub fn eval_transform_json(op_json: &str) -> String {
 pub fn missing_secrets_json(flow_json: &str, stored_keys_json: &str) -> String {
     let stored: Vec<String> = serde_json::from_str(stored_keys_json).unwrap_or_default();
     match serde_json::from_str::<WorkflowDocument>(flow_json) {
-        Ok(doc) => {
-            serde_json::to_string(&missing_required_secrets(&doc, &stored))
-                .unwrap_or_else(|_| "[]".to_string())
-        }
+        Ok(doc) => serde_json::to_string(&missing_required_secrets(&doc, &stored))
+            .unwrap_or_else(|_| "[]".to_string()),
         Err(_) => "[]".to_string(),
     }
 }

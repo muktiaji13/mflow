@@ -53,11 +53,10 @@ pub fn missing_required_secrets(
         let mut node_ids = Vec::new();
         let mut is_telegram = var_name.contains("telegram") || var_name.contains("bot_token");
         for node in &doc.nodes {
-            let referenced = node.params.values().any(|v| {
-                v.as_str()
-                    .map(|s| s.contains(&needle))
-                    .unwrap_or(false)
-            });
+            let referenced = node
+                .params
+                .values()
+                .any(|v| v.as_str().map(|s| s.contains(&needle)).unwrap_or(false));
             if referenced {
                 if node.type_id.contains("telegram") {
                     is_telegram = true;
@@ -105,17 +104,19 @@ pub fn missing_required_secrets(
                 let is_tg = node.type_id.contains("telegram")
                     || var_name.contains("telegram")
                     || param.key == "bot_token";
-                let entry = by_name.entry(var_name.clone()).or_insert_with(|| MissingSecretReq {
-                    var_name: var_name.clone(),
-                    description: doc
-                        .variables
-                        .get(&var_name)
-                        .map(|v| v.description.clone())
-                        .filter(|d| !d.is_empty())
-                        .unwrap_or_else(|| param.hint.clone()),
-                    is_telegram_token: is_tg,
-                    node_ids: Vec::new(),
-                });
+                let entry = by_name
+                    .entry(var_name.clone())
+                    .or_insert_with(|| MissingSecretReq {
+                        var_name: var_name.clone(),
+                        description: doc
+                            .variables
+                            .get(&var_name)
+                            .map(|v| v.description.clone())
+                            .filter(|d| !d.is_empty())
+                            .unwrap_or_else(|| param.hint.clone()),
+                        is_telegram_token: is_tg,
+                        node_ids: Vec::new(),
+                    });
                 if is_tg {
                     entry.is_telegram_token = true;
                 }
@@ -133,14 +134,15 @@ pub fn missing_required_secrets(
                     continue;
                 }
                 let is_tg = node.type_id.contains("telegram") || param.key == "bot_token";
-                let entry = by_name
-                    .entry(fallback_key.clone())
-                    .or_insert_with(|| MissingSecretReq {
-                        var_name: fallback_key,
-                        description: param.hint.clone(),
-                        is_telegram_token: is_tg,
-                        node_ids: Vec::new(),
-                    });
+                let entry =
+                    by_name
+                        .entry(fallback_key.clone())
+                        .or_insert_with(|| MissingSecretReq {
+                            var_name: fallback_key,
+                            description: param.hint.clone(),
+                            is_telegram_token: is_tg,
+                            node_ids: Vec::new(),
+                        });
                 if !entry.node_ids.iter().any(|id| id == &node.id) {
                     entry.node_ids.push(node.id.clone());
                 }

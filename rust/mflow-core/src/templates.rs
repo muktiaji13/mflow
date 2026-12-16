@@ -298,8 +298,9 @@ pub fn default_templates() -> Vec<WorkflowDocument> {
         WorkflowVariable {
             value: json!(""),
             secret: true,
-            description: "Telegram Bot token from @BotFather (stored locally outside exported .flow files)"
-                .to_string(),
+            description:
+                "Telegram Bot token from @BotFather (stored locally outside exported .flow files)"
+                    .to_string(),
         },
     );
     let telegram_bot_flow = WorkflowDocument {
