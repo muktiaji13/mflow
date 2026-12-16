@@ -20,15 +20,21 @@ Native Android visual workflow automation built with **Kotlin + Jetpack Compose*
 ## Features (v0.1.2)
 
 - **Touch-First Soft Blue Node Canvas:** Drag node cards with snap-to-grid, pinch-to-zoom, pan, cubic Bezier Soft Ice Blue wires, port type checks, undo/redo, and live execution node borders.
-- **35+ Built-In Automation Nodes:**
+- **35 Built-In Automation Nodes (7 Categories + 5 Import Aliases):**
   - **Triggers:** `trigger.manual`, `trigger.schedule` (`WorkManager`), `trigger.share_in` (Android Share Sheet), `trigger.telegram_message` (Foreground Telegram Bot Listener)
   - **Workspace Files:** `file.list_dir`, `file.read`, `file.write`, `file.copy`, `file.delete`, `file.hash` (SHA-256)
-  - **HTTP / API & Telegram:** `http.request` (GET/POST/PUT/PATCH/DELETE), `http.download` (with size limit & HTTPS->HTTP downgrade block), `telegram.send_message`, `telegram.send_document`, `notify.webhook`
+  - **HTTP / Webhook:** `http.request` (GET/POST/PUT/PATCH/DELETE), `http.download` (with size limit & HTTPS->HTTP downgrade block), `notify.webhook`
   - **Logic:** `logic.if`, `logic.switch`, `logic.delay`, `logic.for_each`, `logic.stop`
   - **Data:** `data.variable`, `data.set_var`, `data.get_var`, `data.json_parse`, `data.object_op`, `data.text_transform`, `data.regex`
   - **Android:** `android.notification`, `android.toast`, `android.clipboard_write`, `android.clipboard_read`, `android.open_url`, `android.share_text`, `android.send_intent`, `android.device_info`
-- **Portable `.flow` Schema v1:** Compatible with desktop **BANYUX Flow** `.flow` documents, stripping plaintext secret variables when exporting to shared SAF folders and prompting locally for workflow tokens.
+  - **Telegram:** `telegram.send_message`, `telegram.send_document`
+- **Portable `.flow` Schema v1 & 7 Starter Templates:** Compatible with desktop **BANYUX Flow** `.flow` documents (strip secret variables on export, local secret prompts on import). Connection wires validate exact `port.id` names (`from_port` / `to_port`).
 - **SQLite Execution History & Secret Redaction:** Bounded execution log history (latest 200 runs) with automatic `[REDACTED]` masking of secrets, Telegram bot URL tokens, and sensitive headers (`Authorization`, `X-API-Key`, `Cookie`).
+
+## Documentation & Port Reference
+
+- **[Complete `.flow` Format, Node Catalog & Exact Port ID Reference](docs/FLOW_AND_NODES_GUIDE.md)** - Mandatory reference for generating or editing `.flow` files manually/programmatically (all 35 `type_id`s, exact `input`/`output` port IDs, port type compatibility rules, parameter keys, template `{{...}}` syntax, and BANYUX Flow Desktop port differences).
+- **[Architecture Overview](docs/ARCHITECTURE.md)** - Kotlin/Compose UI, Android Worker/SAF execution layer, and Rust `mflow-core` JNI architecture.
 
 ## Install & Update APK
 

@@ -1,14 +1,17 @@
-# Panduan `.flow`, Fungsi Item Node, dan Cara Penggunaan MFlow (Android)
+# Panduan `.flow`, Katalog Node, dan Referensi Lengkap Port ID MFlow (Android)
 
-Dokumen ini menjelaskan struktur isi file `.flow` yang dipakai **MFlow (Mukutist Flow)** di Android, daftar lengkap 32 item node bawaan, cara kerja template placeholder `{{...}}`, fungsi beserta contoh kode/JSON per item, serta cara penggunaan mulai dari menyusun visual canvas sampai import/export file `.flow`.
+Dokumen ini adalah referensi resmi format JSON `.flow`, daftar lengkap **35 node bawaan** di **7 kategori** (plus **5 alias kompatibilitas**), nama **`port.id` input & output yang wajib dipakai di `connections`**, aturan kompatibilitas tipe port, daftar parameter (`params`), sintaks template `{{...}}`, serta panduan import/export dan contoh workflow di **MFlow (Mukutist Flow)**.
 
-> **Catatan:** Untuk ringkasan arsitektur Jetpack Compose + Rust JNI (`mflow-core`), lihat [ARCHITECTURE.md](./ARCHITECTURE.md).
+> **Penting sebelum menulis atau men-generate file `.flow`:**
+> Di editor visual ([FlowCanvas.kt](../app/src/main/java/com/mukutist/mflow/ui/components/FlowCanvas.kt)), kartu node hanya menampilkan **`port.label`** (misalnya `Response Body`, `Transformed Text`, `Trigger`), sedangkan validator ([validator.rs](../rust/mflow-core/src/validator.rs)) memvalidasi **`from_port` dan `to_port` terhadap `port.id`** (misalnya `body`, `out`, `in`). Gunakan kolom **`Input Ports (to_port)`** dan **`Output Ports (from_port)`** di bawah ini persis huruf per huruf.
+
+> **Lihat juga:** [ARCHITECTURE.md](./ARCHITECTURE.md) untuk ringkasan arsitektur Compose + Rust JNI (`mflow-core`).
 
 ---
 
-## 1. Isi Struktur File `.flow` di MFlow
+## 1. Struktur Lengkap File `.flow` di MFlow
 
-MFlow memakai format JSON `.flow` dengan `schema_version = 1` yang kompatibel secara struktural dengan BANYUX Flow Desktop, dengan pengamanan khusus Android (SAF folder confinement, HTTPS enforcement, batas ukuran download, dan secret stripping saat export).
+MFlow memakai format JSON `.flow` dengan `schema_version = 1` yang selaras dengan BANYUX Flow Desktop, ditambah pengamanan khusus Android (SAF workspace confinement, HTTPS enforcement, `max_download_bytes`, dan secret stripping saat export).
 
 ```json
 {
@@ -66,193 +69,250 @@ MFlow memakai format JSON `.flow` dengan `schema_version = 1` yang kompatibel se
     }
   ],
   "settings": {
-    "max_loop_iterations": 250,
+    "max_loop_iterations": 1000,
     "per_node_timeout_secs": 30,
-    "https_only": true,
-    "max_download_bytes": 26214400
+    "https_only": false,
+    "max_download_bytes": 16777216,
+    "allow_background_execution": false
   },
   "layout": {
     "positions": {
-      "n1": { "x": 60.0, "y": 120.0 },
-      "n2": { "x": 340.0, "y": 120.0 }
+      "n1": { "x": 40.0, "y": 120.0 },
+      "n2": { "x": 300.0, "y": 120.0 }
     },
     "groups": [],
-    "snap_to_grid": true
+    "snap_to_grid": true,
+    "grid_size": 20.0,
+    "zoom": 1.0,
+    "pan_x": 0.0,
+    "pan_y": 0.0
   }
 }
 ```
 
-### Bagian Penting di Dalam `.flow` MFlow
+### Field Utama `.flow` (`rust/mflow-core/src/schema.rs`)
 
 - **`schema_version`**: Bernilai `1`.
-- **`workflow_version`, `category_group`, `enabled`**: Metadata versi workflow, grup kategori, dan status aktif.
-- **`variables`**: Map/objek variable workflow keyed by nama variable (`value`, `secret`, `description`). Nilai bertanda `secret: true` bisa diakses dengan `{{vars.nama_var}}` saat runtime dan otomatis dikosongkan ketika file di-export (`StripExportSecrets`).
-- **`nodes`**: Array daftar node yang berjalan (`id`, `type_id`, `name`, `params`, `continue_on_error`, `timeout_secs`, `retry_count`, `notes`).
-- **`connections`**: Kabel antar node (`from_node`, `from_port`, `to_node`, `to_port`).
-- **`settings`**: Pengaturan eksekusi Android seperti `max_loop_iterations`, `per_node_timeout_secs`, `https_only` (wajib HTTPS untuk keamanan network), dan `max_download_bytes` (batas maksimal download file).
-- **`layout`**: Posisi kartu node di canvas (`positions`), grouping visual (`groups`), dan `snap_to_grid`.
+- **`id`, `name`, `workflow_version`, `description`, `category_group`, `enabled`**: Metadata identitas dan status workflow.
+- **`variables`**: Map variable workflow keyed by nama variable (`value`, `secret`, `description`). Nilai dengan `secret: true` dibaca via `{{vars.<nama>}}` saat runtime dan otomatis dikosongkan ketika workflow di-export ke folder publik (`StripExportSecrets`).
+- **`nodes`**: Array node (`id`, `type_id`, `name`, `params`, `continue_on_error`, `timeout_secs`, `retry_count`, `notes`).
+- **`connections`**: Kabel graph terarah (`id`, `from_node`, `from_port`, `to_node`, `to_port`). Cycle tidak diizinkan (graph harus berupa DAG) dan minimal harus ada 1 node `trigger.*`.
+- **`settings`**: Pengaturan eksekusi (`max_loop_iterations`, `per_node_timeout_secs`, `https_only`, `max_download_bytes`, `allow_background_execution`).
+- **`layout`**: Metadata tampilan canvas (`positions`, `groups`, `snap_to_grid`, `grid_size`, `zoom`, `pan_x`, `pan_y`).
 
 ---
 
-## 2. Daftar Lengkap 32 Item Node Bawaan MFlow
+## 2. Aturan Validasi Port & Kompatibilitas Tipe (`types.rs` & `validator.rs`)
 
-Berdasarkan `rust/mflow-core/src/catalog.rs`, MFlow memiliki **32 item node bawaan** di 6 kategori ditambah **5 alias kompatibilitas** untuk impor dari workflow eksternal.
+Validator MFlow melakukan tiga cek utama pada setiap kabel `Connection`:
+1. **`from_port` harus persis cocok dengan salah satu `id` di `outputs` node sumber.**
+2. **`to_port` harus persis cocok dengan salah satu `id` di `inputs` node tujuan.**
+3. **Tipe port harus kompatibel (`FlowValueType::can_connect_to`):**
+   - `Any` kompatibel dengan semua tipe (baik sebagai output maupun input).
+   - `Trigger` hanya bisa tersambung ke input `Trigger` atau `Any`.
+   - Tipe yang sama selalu kompatibel (`String -> String`, `Number -> Number`, `Boolean -> Boolean`, `Array -> Array`, `Object -> Object`, `FileRef -> FileRef`).
+   - `Number`, `Boolean`, `Object`, `Array`, dan `FileRef` boleh tersambung ke input bertipe `String`.
+   - **Perhatian khusus `String -> FileRef`:** Output bertipe `String` **TIDAK bisa** disambungkan ke input bertipe `FileRef` (seperti `telegram.send_document.file`). Gunakan output bertipe `FileRef` (`file.write.path`, `file.copy.path`, `http.download.path`) atau `Any`.
 
-### 2.1 Triggers (3 Item)
+> **Catatan alur data (`wiredInputs` vs `{{...}}`):**
+> Di MFlow ([WorkflowRunner.kt](../app/src/main/java/com/mukutist/mflow/engine/WorkflowRunner.kt)), sambungan kabel menentukan urutan eksekusi, branching (`logic.if`, `logic.switch`), dan objek `wiredInputs` (dibaca langsung oleh port `telegram.send_message.chat_id`, `telegram.send_message.text`, serta `telegram.send_document.file`). Untuk node lain seperti `data.text_transform`, `data.regex`, `http.request`, `file.write`, atau `android.toast`, isi parameter teks dengan placeholder `{{node_id.field}}` atau `{{prev.output}}` (disarankan `{{node_id.field}}` agar aman saat ada cabang paralel).
 
-| `type_id` | Fungsi | Parameter Utama |
-| --- | --- | --- |
-| `trigger.manual` | Memicu workflow saat tombol Run ditekan | `payload` |
-| `trigger.schedule` | Menjadwalkan workflow secara background lewat Android `WorkManager` | `mode` (`interval` / `once`), `interval_secs` (min `900`), `daily_hhmm` |
-| `trigger.share_in` | Menangkap teks atau URL yang dikirim dari Android Share Sheet (`ACTION_SEND`) -> output `shared_text` | `fallback_text` |
+---
 
-### 2.2 Files - SAF Workspace (6 Item)
+## 3. Daftar Lengkap 35 Node Bawaan MFlow (Semua Port ID & Parameter)
 
-Semua operasi file dibatasi ke folder project yang telah diberi izin melalui Android **Storage Access Framework (SAF)** sehingga tidak bisa menulis ke luar folder project.
+Sumber resmi: [`rust/mflow-core/src/catalog.rs`](../rust/mflow-core/src/catalog.rs). Format kolom port: **`port_id`** (`Label UI`: `Tipe`). Tanda `*` pada parameter berarti `required: true`.
 
-| `type_id` | Fungsi | Parameter | Output Field |
-| --- | --- | --- | --- |
-| `file.list_dir` | Mengambil daftar file & subfolder | `path` | `entries`, `count`, `output` |
-| `file.read` | Membaca isi file teks (UTF-8) | `path` | `content`, `output` |
-| `file.write` | Menulis atau menambah (`append`) isi file teks | `path`, `content`, `append` | `path`, `output` |
-| `file.copy` | Menyalin file di dalam folder project | `source`, `destination` | `path`, `output` |
-| `file.delete` | Menghapus file dengan pengaman | `path`, `confirm_delete` | `deleted`, `output` |
-| `file.hash` | Menghitung checksum SHA-256 file | `path` | `sha256`, `output` |
+### 3.1 Triggers (4 Item)
 
-### 2.3 HTTP & Webhook (3 Item)
+| `type_id` | Display Name | Input Ports (`to_port`) | Output Ports (`from_port`) | Parameters (`params`) |
+| --- | --- | --- | --- | --- |
+| `trigger.manual` | Manual Run | *(tidak ada)* | `trigger` (`Trigger`: `Any`), `payload` (`Payload`: `String`) | `payload` (multiline, default `""`) |
+| `trigger.schedule` | Schedule (WorkManager) | *(tidak ada)* | `trigger` (`Trigger`: `Any`) | `mode` (`interval` / `once`, default `interval`), `interval_secs`* (number, default `900`, min Android `900`), `daily_hhmm` (text) |
+| `trigger.share_in` | Android Share Input | *(tidak ada)* | `trigger` (`Trigger`: `Any`), `shared_text` (`Shared Text`: `String`) | `fallback_text` (text, untuk tes Run manual) |
+| `trigger.telegram_message` | Telegram Bot Message | *(tidak ada)* | `trigger` (`Trigger`: `Any`), `text` (`Message Text`: `String`), `command` (`Command`: `String`), `args` (`Command Args`: `String`), `chat_id` (`Chat ID`: `String`), `user_id` (`User ID`: `String`), `username` (`Username`: `String`), `first_name` (`First Name`: `String`), `message_id` (`Message ID`: `Number`), `message` (`Message Object`: `Object`) | `bot_token`* (secret, default `{{vars.telegram_bot_token}}`), `command_filter` (text, misal `/start,/status`), `allowed_chat_ids` (text), `sample_text` (text, default `/status`), `sample_chat_id` (text) |
 
-| `type_id` | Fungsi | Parameter | Output Field |
-| --- | --- | --- | --- |
-| `http.request` | Mengirim HTTP request ke API eksternal | `method`, `url`, `headers`, `body`, `timeout_secs` | `status`, `body`, `json`, `final_url`, `output` |
-| `http.download` | Mengunduh file langsung ke folder SAF (dibatasi `max_download_bytes`) | `url`, `path` | `path`, `bytes`, `status`, `output` |
-| `notify.webhook` | Mengirim pesan terformat ke webhook Discord, Slack, Telegram, ntfy, atau custom | `preset`, `url`, `secret_token`, `message`, `extra_json` | status pengiriman |
+### 3.2 Files - SAF Workspace (6 Item)
 
-### 2.4 Logic (5 Item)
+Semua operasi file dibatasi di dalam folder project SAF yang diizinkan user (`file.list_dir`, `file.read`, `file.write`, `file.copy`, `file.delete`, `file.hash`).
 
-| `type_id` | Fungsi | Parameter |
-| --- | --- | --- |
-| `logic.if` | Percabangan True/False memakai operator `equals`, `not_equals`, `contains`, `starts_with`, `gt`, `lt`, `is_empty`, `not_empty`, `regex` | `left`, `operator`, `right` |
-| `logic.switch` | Memilih cabang berdasarkan kecocokan nilai | `expression`, `case_1_value`, `case_2_value` |
-| `logic.delay` | Menunda eksekusi beberapa milidetik | `delay_ms` |
-| `logic.for_each` | Mengiterasi daftar item/array | `items_expr` |
-| `logic.stop` | Menghentikan workflow lebih awal beserta pesan alasan | `reason` |
+| `type_id` | Display Name | Input Ports (`to_port`) | Output Ports (`from_port`) | Parameters (`params`) |
+| --- | --- | --- | --- | --- |
+| `file.list_dir` | List Workspace Files | `in` (`Input`: `Any`) | `entries` (`Entries`: `Array`), `count` (`Count`: `Number`) | `path` (text, kosong = root workspace) |
+| `file.read` | Read Workspace File | `in` (`Input`: `Any`) | `content` (`Content`: `String`) | `path`* (text, default `notes.txt`, maks `4 MiB`) |
+| `file.write` | Write Workspace File | `in` (`Input`: `Any`) | `path` (`Written Path`: `FileRef`) | `path`* (text, default `output.txt`), `content`* (multiline, default `{{prev.output}}`), `append` (bool, default `false`) |
+| `file.copy` | Copy Workspace File | `in` (`Input`: `Any`) | `path` (`Destination Path`: `FileRef`) | `source`* (text), `destination`* (text) |
+| `file.delete` | Delete Workspace File | `in` (`Input`: `Any`) | `deleted` (`Deleted`: `Boolean`) | `path`* (text), `confirm_delete` (bool, default `false`, wajib `true` saat hapus) |
+| `file.hash` | SHA-256 File Hash | `in` (`Input`: `Any`) | `sha256` (`SHA-256`: `String`) | `path`* (text) |
 
-### 2.5 Data (7 Item)
+### 3.3 HTTP & Webhook (3 Item)
 
-| `type_id` | Fungsi | Parameter |
-| --- | --- | --- |
-| `data.variable` | Mendeklarasikan variable dengan nilai default | `name`, `default_value` |
-| `data.set_var` | Menyimpan nilai ke state variable runtime | `name`, `value`, `secret` |
-| `data.get_var` | Membaca isi variable runtime | `name` |
-| `data.json_parse` | Mengubah teks JSON menjadi struktur JSON yang bisa diambil fieldnya | `input` |
-| `data.object_op` | Mengekstrak field tertentu dari objek JSON memakai path (misalnya `data.user.name`) | `source`, `path` |
-| `data.text_transform` | Mengubah teks (`template`, `trim`, `upper`, `lower`) | `op`, `template` |
-| `data.regex` | Mencari atau mengganti teks dengan regex | `input`, `pattern`, `replacement` |
+| `type_id` | Display Name | Input Ports (`to_port`) | Output Ports (`from_port`) | Parameters (`params`) |
+| --- | --- | --- | --- | --- |
+| `http.request` | HTTP Request | `in` (`Input`: `Any`) | `body` (`Response Body`: `String`), `status` (`Status Code`: `Number`), `json` (`Parsed JSON`: `Any`) | `method` (`GET` / `POST` / `PUT` / `PATCH` / `DELETE`, default `GET`), `url`* (text, default `https://httpbin.org/get`), `headers` (multiline JSON object, default `{}`), `body` (multiline), `timeout_secs` (number, default `20`) |
+| `http.download` | HTTP Download to File | `in` (`Input`: `Any`) | `path` (`Saved File`: `FileRef`), `bytes` (`Bytes Written`: `Number`) | `url`* (text), `path`* (text, default `download.bin`) |
+| `notify.webhook` | Webhook Alert (Discord/Slack/Telegram) | `in` (`Message / Payload`: `Any`) | `status` (`HTTP Status`: `Number`), `body` (`Response Body`: `String`) | `preset` (`custom` / `discord` / `slack` / `telegram` / `ntfy`, default `discord`), `url`* (text), `secret_token` (secret), `message` (multiline, default `MFlow notification: {{prev.output}}`), `extra_json` (multiline JSON object, default `{}`) |
 
-### 2.6 Android Integration (8 Item)
+*(Catatan runtime: `http.request` juga mengisi key JSON `final_url` dan `output`; `http.download` mengisi `status` dan `output` di `contextJson` untuk placeholder `{{nX.final_url}}` atau `{{nX.status}}`.)*
 
-| `type_id` | Fungsi | Parameter |
-| --- | --- | --- |
-| `android.notification` | Menampilkan notifikasi Android lokal | `title`, `body` |
-| `android.toast` | Menampilkan toast singkat di layar | `message` |
-| `android.clipboard_write` | Menyalin teks ke clipboard Android | `text` |
-| `android.clipboard_read` | Membaca teks saat ini dari clipboard Android | - |
-| `android.open_url` | Membuka URL di browser Android | `url` |
-| `android.share_text` | Membuka dialog Share Android untuk mengirim teks ke aplikasi lain | `text` |
-| `android.device_info` | Membaca info perangkat & persentase baterai -> output `info`, `battery_pct` | - |
-| `android.send_intent` | Menjalankan Android Intent (`VIEW`, `SEND`, atau `CUSTOM`) | `action`, `custom_action`, `target_uri`, `target_package`, `mime_type`, `extras_json` |
+### 3.4 Logic (5 Item)
 
-### Alias Kompatibilitas Otomatis
+| `type_id` | Display Name | Input Ports (`to_port`) | Output Ports (`from_port`) | Parameters (`params`) |
+| --- | --- | --- | --- | --- |
+| `logic.if` | If Condition | `value` (`Value`: `Any`), `compare_to` (`Compare To`: `Any`) | `true_out` (`True`: `Any`), `false_out` (`False`: `Any`) | `left` (text, default `{{prev.status}}`), `operator` (`equals` / `not_equals` / `contains` / `starts_with` / `gt` / `lt` / `is_empty` / `not_empty` / `regex`, default `equals`), `right` (text, default `200`) |
+| `logic.switch` | Switch Branch | `value` (`Value`: `Any`) | `case_1` (`Case 1`: `Any`), `case_2` (`Case 2`: `Any`), `default` (`Default`: `Any`) | `expression` (text, default `{{prev.output}}`), `case_1_value` (text), `case_2_value` (text) |
+| `logic.delay` | Delay | `in` (`Input`: `Any`) | `out` (`Continue`: `Any`) | `delay_ms`* (number, default `1000`, `0..60000`) |
+| `logic.for_each` | For Each Item | `items` (`Items Array`: `Any`) | `item` (`Current Item`: `Any`), `done` (`Completed`: `Any`) | `items_expr` (text JSON array, default `{{prev.json}}`) |
+| `logic.stop` | Stop Branch | `in` (`Input`: `Any`) | *(tidak ada)* | `reason` (text, default `Workflow finished`) |
 
-Saat membuka `.flow` dari BANYUX Flow Desktop atau sumber lain, MFlow otomatis mengenali alias berikut (`find_node_spec`):
+### 3.5 Data (7 Item)
+
+| `type_id` | Display Name | Input Ports (`to_port`) | Output Ports (`from_port`) | Parameters (`params`) |
+| --- | --- | --- | --- | --- |
+| `data.variable` | Define Variable | `in` (`Input`: `Any`) | `value` (`Value`: `Any`) | `name`* (text, default `item`), `default_value` (text) |
+| `data.set_var` | Set Variable | `in` (`Input`: `Any`) | `value` (`Value`: `Any`) | `name`* (text, default `result`), `value` (text, default `{{prev.output}}`), `secret` (bool, default `false`) |
+| `data.get_var` | Get Variable | `in` (`Input`: `Any`) | `value` (`Value`: `Any`) | `name`* (text, default `result`) |
+| `data.json_parse` | JSON Parse | `text` (`JSON Text`: `String`) | `json` (`JSON Value`: `Any`) | `input` (multiline, default `{{prev.body}}`) |
+| `data.object_op` | Object / JSON Extract | `object` (`JSON Object`: `Any`) | `value` (`Extracted Value`: `Any`) | `source` (text, default `{{prev.json}}`), `path`* (text dot-path, default `url`, misal `data.items.0.title`) |
+| `data.text_transform` | Text Transform | `in` (`Text Input`: `Any`) | `out` (`Transformed Text`: `String`) | `op` (`template` / `trim` / `upper` / `lower`, default `template`), `template` (multiline, default `{{prev.output}}`) |
+| `data.regex` | Regex Match / Replace | `in` (`Text Input`: `String`) | `out` (`Output`: `String`), `matched` (`Matched`: `Boolean`) | `input` (text, default `{{prev.output}}`), `pattern`* (text Rust regex, default `([0-9]+)`), `replacement` (text, kosong = mode capture group 1 / full match) |
+
+### 3.6 Android Integration (8 Item)
+
+| `type_id` | Display Name | Input Ports (`to_port`) | Output Ports (`from_port`) | Parameters (`params`) |
+| --- | --- | --- | --- | --- |
+| `android.notification` | Local Notification | `in` (`Input`: `Any`) | `sent` (`Sent`: `Boolean`) | `title`* (text, default `MFlow Update`), `body`* (multiline, default `{{prev.output}}`) |
+| `android.toast` | Toast Message | `in` (`Input`: `Any`) | `out` (`Message`: `String`) | `message`* (text, default `{{prev.output}}`) |
+| `android.clipboard_write` | Copy to Clipboard | `in` (`Input`: `Any`) | `copied` (`Copied`: `Boolean`) | `text`* (multiline, default `{{prev.output}}`) |
+| `android.clipboard_read` | Read Clipboard | `in` (`Input`: `Any`) | `text` (`Clipboard Text`: `String`) | *(tidak ada)* |
+| `android.open_url` | Open URL | `in` (`Input`: `Any`) | `opened` (`Opened`: `Boolean`) | `url`* (text `http://` / `https://`, default `https://example.com`) |
+| `android.share_text` | Share Text Sheet | `in` (`Input`: `Any`) | `shared` (`Shared`: `Boolean`) | `text`* (multiline, default `{{prev.output}}`) |
+| `android.device_info` | Device Telemetry | `in` (`Input`: `Any`) | `info` (`Info JSON`: `Object`), `battery_pct` (`Battery %`: `Number`) | *(tidak ada)* |
+| `android.send_intent` | Send App Intent / Deep Link | `in` (`Input`: `Any`) | `launched` (`Launched`: `Boolean`), `uri` (`Target URI`: `String`) | `action` (`VIEW` / `SEND` / `CUSTOM`, default `VIEW`), `custom_action` (text), `target_uri` (text, `file:` / `javascript:` diblokir), `target_package` (text), `mime_type` (text, default `text/plain`), `extras_json` (multiline JSON object, default `{}`) |
+
+### 3.7 Telegram Bot (2 Item)
+
+Membutuhkan bot token dari `@BotFather` (default `{{vars.telegram_bot_token}}`). Saat runtime, input port `chat_id`, `text`, dan `file` membaca **`wiredInputs` lebih dulu**, lalu jatuh ke parameter, lalu fallback ke node upstream (`prev`).
+
+| `type_id` | Display Name | Input Ports (`to_port`) | Output Ports (`from_port`) | Parameters (`params`) |
+| --- | --- | --- | --- | --- |
+| `telegram.send_message` | Telegram Send Message | `in` (`Trigger`: `Any`), `chat_id` (`Chat ID`: `Any`), `text` (`Text`: `Any`) | `message_id` (`Message ID`: `Number`), `ok` (`OK`: `Boolean`), `response` (`API Response`: `Object`), `error` (`Error`: `Object`) | `bot_token`* (secret, default `{{vars.telegram_bot_token}}`), `chat_id` (text, default `{{n1.chat_id}}`), `text` (multiline, default `{{n1.text}}`), `reply_to_message_id` (text), `parse_mode` (`""` / `Markdown` / `HTML`) |
+| `telegram.send_document` | Telegram Send Document | `in` (`Trigger`: `Any`), `file` (`File`: `FileRef`) | `message_id` (`Message ID`: `Number`), `ok` (`OK`: `Boolean`), `response` (`API Response`: `Object`), `error` (`Error`: `Object`) | `bot_token`* (secret, default `{{vars.telegram_bot_token}}`), `chat_id` (text, default `{{n1.chat_id}}`), `file_path` (text path relatif workspace), `caption` (text) |
+
+### 3.8 Alias Kompatibilitas Otomatis (5 Alias)
+
+Saat membuka `.flow` dari BANYUX Flow Desktop atau sumber lain, `find_node_spec` otomatis memetakan:
 - `file.list` -> `file.list_dir`
 - `file.read_text` -> `file.read`
 - `file.write_text` -> `file.write`
 - `data.json_extract` -> `data.object_op`
 - `data.template` -> `data.text_transform`
 
+> **Perhatian:** Alias di atas hanya memetakan `type_id`, **bukan nama port**. Lihat Bagian 5.E untuk perbedaan nama port antara BANYUX Flow Desktop dan MFlow Android.
+
 ---
 
-## 3. Sistem Template `{{...}}` Antar Node
+## 4. Sistem Template `{{...}}` & Alur Data Runtime
 
-Di MFlow, hampir semua parameter bertipe teks (seperti `url`, `content`, `body`, `left`, `message`) bisa langsung memanggil output node sebelumnya menggunakan kurung kurawal ganda:
+Di MFlow ([transform.rs](../rust/mflow-core/src/transform.rs) & [AndroidNodeExecutor.kt](../app/src/main/java/com/mukutist/mflow/engine/AndroidNodeExecutor.kt)), parameter string mengevaluasi placeholder **`{{...}}`** (memakai kurung kurawal ganda, **bukan** `{input}` satu kurung kurawal):
 
-| Ekspresi Template | Arti / Fungsi |
+| Ekspresi Template | Fungsi |
 | --- | --- |
-| `{{prev.output}}` | Mengambil output default dari node yang langsung terhubung di belakangnya |
-| `{{n2.status}}` | Mengambil HTTP status code dari node ber-ID `n2` (`http.request`) |
-| `{{n2.json.origin}}` | Mengambil field nested dari JSON response milik node `n2` |
-| `{{n1.shared_text}}` | Mengambil teks yang dibagikan lewat Android Share Sheet (`trigger.share_in`) |
-| `{{vars.api_token}}` | Mengambil nilai workflow variable `api_token` (disensor di log jika `secret: true`) |
+| `{{n1.chat_id}}`, `{{n1.args}}` | Mengambil field langsung dari node ID `n1` (paling aman untuk workflow bercabang) |
+| `{{n2.status}}`, `{{n2.body}}`, `{{n2.json.data.title}}` | Mengambil status, response body, atau dot-path JSON dari node `n2` (`http.request`) |
+| `{{prev.output}}` | Mengambil output default dari node terakhir yang selesai dieksekusi |
+| `{{vars.telegram_bot_token}}` | Mengambil workflow variable (disensor di log jika `secret: true`) |
 
 ---
 
-## 4. Cara Penggunaan 1: Menyusun Item Node, Fungsi, dan Kodenya
+## 5. Contoh Penggunaan, Starter Templates, dan Import/Export
 
-Mode ini digunakan saat kamu merangkai automation baru di MFlow dari folder project Android.
-
-### Langkah di Aplikasi Android
-
-1. Buka tab/layar **Projects**, tekan **Choose Folder** lalu pilih folder kerja melalui dialog SAF Android (misalnya `Documents/MFlowProjects`).
-2. Buat workflow baru atau buka **Starter Templates** (`tpl-api-status-log`, `tpl-share-bookmark`, `tpl-device-snapshot`).
-3. Di **EditorScreen** (`FlowCanvas`), tambahkan node, hubungkan port output ke port input, lalu tap node untuk mengisi parameternya di **InspectorSheet**.
-4. Tekan **Run**, lalu pantau hasil tiap node dan response API di **ExecutionLogSheet**.
-
-### Contoh Fungsi Item & Kodenya
-
-#### A. API Check + Kondisi + Tulis Log ke File SAF + Notifikasi
-
-**Fungsi:** Memanggil endpoint API dengan `http.request`, mengecek apakah `status` bernilai `200` lewat `logic.if`, lalu mencatat hasil ke file `logs/api-status.txt` lewat `file.write` dan memunculkan `android.notification`.
+### A. Contoh Lengkap: Bot Telegram Reply + Trim Command (`trigger.telegram_message` -> `data.regex` -> `data.text_transform` -> `telegram.send_message`)
 
 ```json
 {
   "nodes": [
     {
       "id": "n1",
-      "type_id": "trigger.manual",
-      "name": "Start Check",
-      "params": { "payload": "start" }
+      "type_id": "trigger.telegram_message",
+      "name": "Telegram Listener",
+      "params": {
+        "bot_token": "{{vars.telegram_bot_token}}",
+        "command_filter": "/echo,/ping",
+        "allowed_chat_ids": "",
+        "sample_text": "/echo halo MFlow",
+        "sample_chat_id": "123456789"
+      }
     },
+    {
+      "id": "n2",
+      "type_id": "data.regex",
+      "name": "Buang /command",
+      "params": {
+        "input": "{{n1.text}}",
+        "pattern": "^/[^\\s]+\\s*(.*)$",
+        "replacement": ""
+      }
+    },
+    {
+      "id": "n3",
+      "type_id": "data.text_transform",
+      "name": "Trim Argumen",
+      "params": {
+        "op": "trim",
+        "template": "{{n2.out}}"
+      }
+    },
+    {
+      "id": "n4",
+      "type_id": "telegram.send_message",
+      "name": "Balas Telegram",
+      "params": {
+        "bot_token": "{{vars.telegram_bot_token}}",
+        "chat_id": "{{n1.chat_id}}",
+        "text": "Diterima: {{n3.out}}",
+        "reply_to_message_id": "{{n1.message_id}}",
+        "parse_mode": ""
+      }
+    }
+  ],
+  "connections": [
+    { "id": "c1", "from_node": "n1", "from_port": "text", "to_node": "n2", "to_port": "in" },
+    { "id": "c2", "from_node": "n2", "from_port": "out", "to_node": "n3", "to_port": "in" },
+    { "id": "c3", "from_node": "n3", "from_port": "out", "to_node": "n4", "to_port": "in" }
+  ]
+}
+```
+
+### B. Contoh API Check + Kondisi + Tulis Log + Notifikasi
+
+```json
+{
+  "nodes": [
+    { "id": "n1", "type_id": "trigger.manual", "name": "Start Check", "params": { "payload": "start" } },
     {
       "id": "n2",
       "type_id": "http.request",
       "name": "GET Endpoint",
-      "params": {
-        "method": "GET",
-        "url": "https://api.github.com/zen",
-        "headers": "{\"User-Agent\":\"MFlow-Android\"}",
-        "body": "",
-        "timeout_secs": 15
-      }
+      "params": { "method": "GET", "url": "https://api.github.com/zen", "headers": "{\"User-Agent\":\"MFlow-Android\"}", "body": "", "timeout_secs": 15 }
     },
     {
       "id": "n3",
       "type_id": "logic.if",
       "name": "Status == 200?",
-      "params": {
-        "left": "{{n2.status}}",
-        "operator": "equals",
-        "right": "200"
-      }
+      "params": { "left": "{{n2.status}}", "operator": "equals", "right": "200" }
     },
     {
       "id": "n4",
       "type_id": "file.write",
       "name": "Append Status Log",
-      "params": {
-        "path": "logs/api-status.txt",
-        "content": "[{{n2.status}}] {{n2.body}}\n",
-        "append": true
-      }
+      "params": { "path": "logs/api-status.txt", "content": "[{{n2.status}}] {{n2.body}}\n", "append": true }
     },
     {
       "id": "n5",
       "type_id": "android.notification",
       "name": "Notify OK",
-      "params": {
-        "title": "API Healthy ({{n2.status}})",
-        "body": "Tersimpan ke {{n4.path}}"
-      }
+      "params": { "title": "API Healthy ({{n2.status}})", "body": "Tersimpan ke {{n4.path}}" }
     }
   ],
   "connections": [
@@ -264,86 +324,45 @@ Mode ini digunakan saat kamu merangkai automation baru di MFlow dari folder proj
 }
 ```
 
-#### B. Mengirim Webhook Terstruktur (`notify.webhook`)
+### C. Menggunakan 7 Starter Templates
 
-**Fungsi:** Mengirim pesan notifikasi ke Discord, Slack, Telegram, ntfy, atau endpoint webhook custom secara otomatis. Preset `"discord"` otomatis membentuk JSON `{"content": "..."}`, sedangkan `"slack"` / `"telegram"` membentuk `{"text": "..."}`. Kamu bisa menambah field JSON tambahan lewat `extra_json` dan token otorisasi lewat `secret_token`.
+MFlow menyertakan **7 starter templates** siap pakai langsung di layar **Projects**:
+- `tpl-api-status-log` (API Health Check to File)
+- `tpl-share-bookmark` (Save Shared Link Note)
+- `tpl-device-snapshot` (Device Telemetry Snapshot)
+- `tpl-webhook-alert` (Webhook Alert Discord / Telegram)
+- `tpl-api-open-app` (API JSON Extract & Open App Intent)
+- `tpl-share-hash-note` (Incoming Share -> Hash & Save)
+- `tpl-telegram-bot` (Telegram Bot Auto-Reply)
 
-```json
-{
-  "id": "n_hook",
-  "type_id": "notify.webhook",
-  "name": "Kirim Alert Discord",
-  "params": {
-    "preset": "discord",
-    "url": "https://discord.com/api/webhooks/ID/TOKEN",
-    "secret_token": "{{vars.webhook_bearer}}",
-    "message": "Workflow selesai! Status: {{n2.status}}",
-    "extra_json": "{\"username\":\"MFlow Bot\"}"
-  }
-}
-```
+### D. Import, Export, Share Sheet Trigger & WorkManager
 
-#### C. Menjalankan Aplikasi / Intent Android Lain (`android.send_intent`)
+1. **Import `.flow`**: Di **ProjectsScreen**, tekan **Import .flow** atau taruh file `*.flow` langsung ke `<FolderProjectSAF>/flows/`. MFlow otomatis memvalidasi schema, tipe port, dan meminta pengisian secret jika workflow memakai `{{vars.<secret>}}`.
+2. **Export `.flow`**: Saat menekan **Export .flow**, `StripExportSecrets` mengosongkan nilai variable dengan `secret: true`, header sensitif, dan `secret_token` / `bot_token` literal sehingga aman dibagikan.
+3. **Share Sheet Trigger (`trigger.share_in`)**: Bagikan teks atau URL dari aplikasi lain ke **MFlow** untuk langsung mengisi `shared_text`.
+4. **Jadwal Background (`trigger.schedule`)**: Android `WorkManager` memaksa interval periodik minimal `900` detik (15 menit).
+5. **Telegram Bot Background (`trigger.telegram_message`)**: Aktifkan toggle **Listen** pada workflow yang memakai `trigger.telegram_message` untuk menyalakan `TelegramBotService` (foreground listener ringan memakai long-polling `getUpdates`).
 
-**Fungsi:** Membuka halaman URL, berbagi konten, atau memanggil aksi Intent Android ke aplikasi target tertentu.
+### E. Perbedaan Port ID: BANYUX Flow (Desktop) vs MFlow (Android)
 
-```json
-{
-  "id": "n_intent",
-  "type_id": "android.send_intent",
-  "name": "Buka Link di Browser",
-  "params": {
-    "action": "VIEW",
-    "custom_action": "",
-    "target_uri": "https://github.com/muktiaji13/mflow",
-    "target_package": "",
-    "mime_type": "",
-    "extras_json": "{}"
-  }
-}
-```
+Jika memindahkan `.flow` antar platform (`schema_version = 1`), perhatikan perbedaan nama port pada node berikut agar lolos validator kedua aplikasi:
 
----
+| `type_id` | BANYUX Flow (Desktop) Input -> Output | MFlow (Android) Input -> Output |
+| --- | --- | --- |
+| `file.list_dir` | `in` -> `files`, `count`, `error` | `in` -> `entries`, `count` |
+| `file.read` | `in` / `path` -> `content`, `file`, `error` | `in` -> `content` |
+| `file.write` | `in` / `content` -> `file`, `error` | `in` -> `path` |
+| `file.copy` | `file` / `dest_dir` -> `file`, `error` | `in` -> `path` |
+| `file.delete` | `file` -> `deleted`, `error` | `in` -> `deleted` |
+| `file.hash` | `file` -> `digest`, `file`, `error` | `in` -> `sha256` |
+| `notify.webhook` | `message` -> `status`, `response`, `error` | `in` -> `status`, `body` |
+| `logic.for_each` | `items` -> `items`, `count` | `items` -> `item`, `done` |
+| `data.json_parse` | `json` -> `data`, `error` | `text` -> `json` |
+| `data.text_transform` | `text` -> `text` | `in` -> `out` |
+| `data.regex` | `text` -> `matches`, `replaced` | `in` -> `out`, `matched` |
+| `data.variable` | `in` -> `value` | `in` -> `value` |
+| `data.set_var` | `value` -> `value` | `in` -> `value` |
+| `data.object_op` | `object` -> `result` | `object` -> `value` |
+| `trigger.telegram_message` / `telegram.send_message` / `telegram.send_document` | **Identik 100%** (`trigger`..`message`; `in`/`chat_id`/`text` -> `message_id`/`ok`/`response`/`error`; `in`/`file`) | **Identik 100%** (kecuali parameter `file_path`) |
 
-## 5. Cara Penggunaan 2: Import, Export, dan Starter Templates `.flow`
-
-Jika kamu ingin memakai `.flow` yang sudah jadi atau memindahkan workflow antar perangkat:
-
-### A. Import via Tombol `Import .flow`
-
-1. Di layar **ProjectsScreen**, tekan tombol **Import .flow** (`OpenDocument`).
-2. Pilih file `.flow` atau JSON dari penyimpanan HP.
-3. MFlow memvalidasi dokumen menggunakan `mflow-core` lalu menyimpannya ke subfolder `flows/` di folder SAF project yang sedang aktif.
-
-### B. Taruh Langsung di Folder SAF `flows/`
-
-Karena `WorkspaceStorage` memindai subfolder `flows/` di dalam project folder SAF yang kamu pilih:
-1. Salin file `*.flow` menggunakan file manager (atau via USB/ADB) ke `<FolderProjectSAF>/flows/`.
-2. Buka kembali MFlow: workflow tersebut langsung muncul di daftar project dan siap dibuka di editor.
-
-### C. Menggunakan `Starter Templates`
-
-MFlow menyertakan 6 template siap pakai langsung dari layar Projects (antara lain `tpl-api-status-log`, `tpl-share-bookmark`, dan `tpl-device-snapshot`) sehingga kamu bisa langsung mempelajari struktur node atau memodifikasinya tanpa mulai dari kosong.
-
-### D. Export `.flow` Secara Aman
-
-Saat kamu menekan **Export .flow** (`CreateDocument`), `mflow-core` (`StripExportSecrets`) otomatis membersihkan nilai variable sensitif, header HTTP sensitif (seperti `Authorization`), serta `secret_token` pada `notify.webhook` sebelum menulis file JSON keluaran, sehingga file `.flow` aman dibagikan ke orang lain atau disimpan ke repository publik.
-
-### E. Catatan Impor `.flow` dari BANYUX Flow (Desktop) ke MFlow (Android)
-
-Sebelum mengimpor workflow dari BANYUX Flow Desktop ke MFlow:
-1. Pastikan workflow tidak memakai node khusus desktop (`script.python`, `script.bash`, `script.node`, `script.rust`, `script.exec_binary`, `desktop.*`, `system.*`, `trigger.file_*`, `file.image_resize`). Validator MFlow akan menandai node yang belum didukung sebagai error validasi.
-2. Jika memakai `trigger.schedule` dengan `interval_secs` di bawah `900` detik, validator MFlow akan memberi peringatan dan Android `WorkManager` otomatis menaikkan interval efektifnya minimal menjadi `900` detik (15 menit) sesuai aturan OS Android.
-
----
-
-## 6. Cara Penggunaan 3: Share Sheet Trigger & Jadwal Background (`WorkManager`)
-
-Selain dijalankan manual dari editor, workflow MFlow dapat berjalan melalui dua trigger khusus Android:
-
-1. **Share Sheet Trigger (`trigger.share_in`)**:
-   - Tambahkan node `trigger.share_in` di awal workflow lalu simpan.
-   - Saat kamu menekan tombol **Share** di browser atau aplikasi lain dan memilih **MFlow**, `MainActivity` meneruskan teks/URL tersebut ke node `trigger.share_in` (field `shared_text`), lalu mengeksekusi workflow tersebut (misalnya untuk menyimpan bookmark ke SAF folder lewat `file.write`).
-2. **Scheduled Background Execution (`trigger.schedule`)**:
-   - Tambahkan node `trigger.schedule` dengan `mode: "interval"` dan `interval_secs >= 900`.
-   - `FlowScheduler` mendaftarkan job periodik ke Android `WorkManager` sehingga workflow berjalan di background walaupun editor tidak sedang dibuka.
+Node khusus Linux desktop (`script.*`, `desktop.*`, `system.*`, `trigger.file_*`, `trigger.timer`, `trigger.shortcut`, `trigger.app_launch`, `trigger.system_event`, `file.move`, `file.mkdir`, `file.archive`, `file.image_resize`, dll.) hanya berjalan di BANYUX Flow Desktop.
