@@ -455,12 +455,13 @@ fn telegram_missing_secrets_export_scrub_and_bot_url_redaction() {
     // RedactSecrets masks bot<TOKEN> in URLs even if secret_values is empty.
     let redacted = eval_transform(TransformRequest::RedactSecrets {
         payload: json!({
-            "error": "GET https://api.telegram.org/bot111222:AAbbCCdd/getUpdates HTTP 401"
+            "error": "GET https://api.telegram.org/bot111222:AAbbCCdd/getUpdates /bot/bot1:S3cr /bot HTTP 401"
         }),
         secret_values: vec![],
     })
     .expect("redact");
     let err_str = redacted["error"].as_str().unwrap();
     assert!(!err_str.contains("111222:AAbbCCdd"));
+    assert!(!err_str.contains("1:S3cr"));
     assert!(err_str.contains("bot[REDACTED]"));
 }

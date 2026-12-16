@@ -126,11 +126,11 @@ fn run_safe_two_args<F: FnOnce(&str, &str) -> String + std::panic::UnwindSafe>(
 ) -> jstring {
     let a = match read_jstring(&mut env, &first) {
         Ok(s) => s,
-        Err(err) => return return_jstring(env, json!({"ok": false, "error": err}).to_string()),
+        Err(_) => return return_jstring(env, "[]".to_string()),
     };
     let b = match read_jstring(&mut env, &second) {
         Ok(s) => s,
-        Err(err) => return return_jstring(env, json!({"ok": false, "error": err}).to_string()),
+        Err(_) => return return_jstring(env, "[]".to_string()),
     };
     let out = catch_unwind(move || f(&a, &b)).unwrap_or_else(|_| "[]".to_string());
     return_jstring(env, out)

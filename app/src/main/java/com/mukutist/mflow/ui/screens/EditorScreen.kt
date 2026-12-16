@@ -43,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +85,11 @@ fun EditorScreen(
     onConfigureTokens: ((WorkflowDocument) -> Unit)? = null,
 ) {
     var doc by remember(initialDoc.id) { mutableStateOf(initialDoc) }
+    LaunchedEffect(initialDoc) {
+        if (initialDoc != doc) {
+            doc = initialDoc
+        }
+    }
     var undoStack by remember(initialDoc.id) { mutableStateOf<List<WorkflowDocument>>(emptyList()) }
     var redoStack by remember(initialDoc.id) { mutableStateOf<List<WorkflowDocument>>(emptyList()) }
     var selectedNodeId by remember(initialDoc.id) { mutableStateOf<String?>(null) }

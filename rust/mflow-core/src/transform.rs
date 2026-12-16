@@ -228,7 +228,7 @@ fn mask_telegram_bot_tokens(input: &str) -> String {
         let boundary_ok = bot_idx == 0
             || matches!(
                 bytes[bot_idx - 1],
-                b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'('
+                b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'(' | b'='
             );
         let after_bot = bot_idx + 3;
         if boundary_ok && after_bot < bytes.len() && bytes[after_bot].is_ascii_digit() {
@@ -236,7 +236,7 @@ fn mask_telegram_bot_tokens(input: &str) -> String {
             while digit_end < bytes.len() && bytes[digit_end].is_ascii_digit() {
                 digit_end += 1;
             }
-            if digit_end - after_bot >= 3
+            if digit_end > after_bot
                 && digit_end + 1 < bytes.len()
                 && bytes[digit_end] == b':'
             {

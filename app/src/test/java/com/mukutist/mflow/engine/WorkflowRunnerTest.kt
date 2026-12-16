@@ -489,4 +489,152 @@ class WorkflowRunnerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun executesErrorBranchOnlyOnFailureAndRespectsMaxDownloadBytesAndWiredPorts() = runBlocking {
+        val server = MockWebServer()
+        // Call 1: 200 OK (success path must SKIP error handler!)
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"ok":true,"result":{"message_id":101}}"""),
+        )
+        // Call 2: 401 Unauthorized (error path must RUN error handler!)
+        server.enqueue(
+            MockResponse().setResponseCode(401).setBody("""{"ok":false,"description":"Unauthorized"}"""),
+        )
+        // Call 3: 200 OK for sendDocument upload when maxDownloadBytes allows it
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""{"ok":true,"result":{"message_id":202}}"""),
+        )
+        server.start()
+
+        val tempDir = Files.createTempDirectory("mflow-tg-errport").toFile()
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dbName = "runner_errport_${System.nanoTime()}.db"
+        val historyStore = ExecutionHistoryStore(ctx, dbName)
+        try {
+            val ws = WorkspaceStorage.forLocalDir(tempDir)
+            val executor = AndroidNodeExecutor(
+                context = ctx,
+                workspace = ws,
+                telegramApiBaseUrl = server.url("").toString().trimEnd('/'),
+            )
+            val runner = WorkflowRunner(executor, historyStore)
+
+            val doc = WorkflowDocument(
+                id = "wf-err-port",
+                name = "Error Port Routing",
+                nodes = listOf(
+                    NodeInstance(id = "t1", typeId = "trigger.manual", name = "Start"),
+                    NodeInstance(
+                        id = "s1",
+                        typeId = "telegram.send_message",
+                        name = "Send",
+                        params = mapOf(
+                            "bot_token" to JsonPrimitive("123:TOK"),
+                            "chat_id" to JsonPrimitive("77"),
+                            "text" to JsonPrimitive("ping"),
+                        ),
+                    ),
+                    NodeInstance(
+                        id = "ok1",
+                        typeId = "file.write",
+                        name = "Write OK",
+                        params = mapOf(
+                            "path" to JsonPrimitive("ok.txt"),
+                            "content" to JsonPrimitive("OK"),
+                        ),
+                    ),
+                    NodeInstance(
+                        id = "err1",
+                        typeId = "file.write",
+                        name = "Write Err",
+                        params = mapOf(
+                            "path" to JsonPrimitive("err.txt"),
+                            "content" to JsonPrimitive("ERR={{s1.error}}"),
+                        ),
+                    ),
+                ),
+                connections = listOf(
+                    Connection("c1", "t1", "trigger", "s1", "in"),
+                    Connection("c2", "s1", "message_id", "ok1", "in"),
+                    Connection("c3", "s1", "error", "err1", "in"),
+                ),
+            )
+
+            // 1. Success run -> err1 MUST be SKIPPED, ok1 MUST be SUCCESS
+            val resOk = runner.runBlockingSuspend(doc)
+            assertEquals("SUCCESS", resOk.overallStatus)
+            assertEquals(NodeRunState.SUCCESS, resOk.nodeStates["ok1"])
+            assertEquals(NodeRunState.SKIPPED, resOk.nodeStates["err1"])
+            assertFalse(tempDir.resolve("err.txt").exists())
+
+            // 2. HTTP 401 run -> ok1 MUST be SKIPPED, err1 MUST run cleanly
+            val resErr = runner.runBlockingSuspend(doc)
+            assertEquals("SUCCESS", resErr.overallStatus)
+            assertEquals(NodeRunState.FAILED, resErr.nodeStates["s1"])
+            assertEquals(NodeRunState.SKIPPED, resErr.nodeStates["ok1"])
+            assertEquals(NodeRunState.SUCCESS, resErr.nodeStates["err1"])
+            assertTrue(ws.readText("err.txt").contains("Unauthorized"))
+
+            // 3. Wired file port from w1 even when unrelated w2 runs in between + maxDownloadBytes limit
+            ws.writeText("target_doc.txt", "0123456789".repeat(20), append = false) // 200 bytes
+            ws.writeText("wrong_doc.txt", "wrong", append = false)
+            val baseDoc = WorkflowDocument(
+                id = "wf-wired-limit",
+                name = "Wired & Size Limit",
+                nodes = listOf(
+                    NodeInstance(id = "t1", typeId = "trigger.manual", name = "Start"),
+                    NodeInstance(
+                        id = "r1",
+                        typeId = "file.write",
+                        name = "Target",
+                        params = mapOf("path" to JsonPrimitive("target_doc.txt"), "content" to JsonPrimitive("A".repeat(200))),
+                    ),
+                    NodeInstance(
+                        id = "r2",
+                        typeId = "file.write",
+                        name = "Noise",
+                        params = mapOf("path" to JsonPrimitive("wrong_doc.txt"), "content" to JsonPrimitive("noise")),
+                    ),
+                    NodeInstance(
+                        id = "d1",
+                        typeId = "telegram.send_document",
+                        name = "Send Doc",
+                        params = mapOf(
+                            "bot_token" to JsonPrimitive("123:TOK"),
+                            "chat_id" to JsonPrimitive("555"),
+                        ),
+                    ),
+                ),
+                connections = listOf(
+                    Connection("c1", "t1", "trigger", "r1", "in"),
+                    Connection("c2", "r1", "path", "d1", "file"),
+                    Connection("c3", "r1", "path", "r2", "in"),
+                    Connection("c4", "r2", "path", "d1", "in"),
+                ),
+                settings = ExecutionSettings(maxDownloadBytes = 100L),
+            )
+
+            // Fails because 200 bytes > maxDownloadBytes = 100L (without touching server!)
+            val reqCountBeforeLimit = server.requestCount
+            val resLimit = runner.runBlockingSuspend(baseDoc)
+            assertEquals("FAILED", resLimit.overallStatus)
+            assertEquals(reqCountBeforeLimit, server.requestCount)
+            repeat(reqCountBeforeLimit) { server.takeRequest() }
+
+            // Succeeds with maxDownloadBytes = 10_000L and uploads target_doc.txt (NOT wrong_doc.txt!)
+            val resAllowed = runner.runBlockingSuspend(
+                baseDoc.copy(settings = ExecutionSettings(maxDownloadBytes = 10_000L)),
+            )
+            assertEquals("SUCCESS", resAllowed.overallStatus)
+            val docReq = server.takeRequest()
+            val body = docReq.body.readUtf8()
+            assertTrue("Expected target_doc.txt from wired port, got $body", body.contains("filename=\"target_doc.txt\""))
+        } finally {
+            server.shutdown()
+            historyStore.close()
+            ctx.deleteDatabase(dbName)
+            tempDir.deleteRecursively()
+        }
+    }
 }

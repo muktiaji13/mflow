@@ -1,5 +1,8 @@
 package com.mukutist.mflow.worker
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -9,6 +12,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 class TelegramPollerTest {
     @Test
@@ -79,6 +83,7 @@ class TelegramPollerTest {
             val msgText = evt.payloadJson["text"]?.jsonPrimitive?.content.orEmpty()
             val chatId = evt.payloadJson["chat_id"]?.jsonPrimitive?.content.orEmpty()
             assertTrue(TelegramPoller.matchesFilters("/ping,/status", "999,111", msgText, chatId))
+            assertTrue(TelegramPoller.matchesFilters("/ping@myotherbot", "999", msgText, chatId))
             assertFalse(TelegramPoller.matchesFilters("/status", "999", msgText, chatId))
             assertFalse(TelegramPoller.matchesFilters("/ping", "111,222", msgText, chatId))
 
@@ -94,6 +99,35 @@ class TelegramPollerTest {
             assertEquals(54L, r4.nextOffset)
             assertTrue(r4.error != null && r4.error!!.contains("401"))
             assertFalse("Error leaked bot token: ${r4.error}", r4.error!!.contains(token))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun cancellablePollAbortsBlockedOkHttpCallImmediatelyOnCoroutineCancel() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"ok":true,"result":[]}""")
+                .setHeadersDelay(3, TimeUnit.SECONDS),
+        )
+        server.start()
+        try {
+            val poller = TelegramPoller(
+                client = OkHttpClient(),
+                apiBaseUrl = server.url("").toString().trimEnd('/'),
+            )
+            val startMs = System.currentTimeMillis()
+            val job = launch {
+                poller.pollBatchCancellable("123:CANCEL", currentOffset = 1L, timeoutSecs = 25)
+            }
+            delay(150)
+            job.cancel()
+            job.join()
+            val elapsedMs = System.currentTimeMillis() - startMs
+            assertTrue("Expected immediate OkHttp cancellation (< 1500ms), took ${elapsedMs}ms", elapsedMs < 1500L)
         } finally {
             server.shutdown()
         }

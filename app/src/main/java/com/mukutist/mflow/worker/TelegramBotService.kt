@@ -16,6 +16,7 @@ import com.mukutist.mflow.MFlowApp
 import com.mukutist.mflow.MainActivity
 import com.mukutist.mflow.R
 import com.mukutist.mflow.model.WorkflowDocument
+import com.mukutist.mflow.storage.AppPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,12 +24,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
+import kotlin.coroutines.coroutineContext
 
 data class BotListenerState(
     val isRunning: Boolean = false,
@@ -41,25 +44,31 @@ class TelegramBotService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val poller = TelegramPoller()
     private val activeTokenJobs = mutableMapOf<String, Job>()
+    private val activeJobsLock = Any()
     private val groupedWorkflowsLock = Any()
     private var workflowsByTokenHash: Map<String, Pair<String, List<WorkflowDocument>>> = emptyMap()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundCompat(buildNotification("Syncing Telegram bot listener..."))
         when (intent?.action) {
             ACTION_STOP -> {
                 stopAllAndExit()
                 return START_NOT_STICKY
             }
+            ACTION_START, ACTION_SYNC -> {
+                serviceScope.launch { syncListenersAsync() }
+                return START_NOT_STICKY
+            }
             else -> {
-                syncListeners()
-                return START_STICKY
+                stopAllAndExit()
+                return START_NOT_STICKY
             }
         }
     }
 
-    private fun syncListeners() {
+    private fun syncListenersAsync() {
         val app = application as MFlowApp
         val prefs = app.preferences
         val allFlows = runCatching { app.workspaceStorage.listFlows().map { it.document } }
@@ -83,14 +92,7 @@ class TelegramBotService : Service() {
         }
 
         if (grouped.isEmpty()) {
-            prefs.telegramBotListeningEnabled = false
-            _listenerState.value = BotListenerState(
-                isRunning = false,
-                activeBotCount = 0,
-                skippedMissingTokenCount = missingCount,
-                lastError = null,
-            )
-            stopAllAndExit()
+            stopAllAndExit(skippedMissingTokenCount = missingCount)
             return
         }
 
@@ -114,14 +116,16 @@ class TelegramBotService : Service() {
         )
 
         val desiredHashes = grouped.keys.toSet()
-        val stale = activeTokenJobs.keys.filter { it !in desiredHashes }
-        for (h in stale) {
-            activeTokenJobs.remove(h)?.cancel()
-        }
-        for (hash in desiredHashes) {
-            if (activeTokenJobs[hash]?.isActive == true) continue
-            activeTokenJobs[hash] = serviceScope.launch {
-                runTokenLoop(hash)
+        synchronized(activeJobsLock) {
+            val stale = activeTokenJobs.keys.filter { it !in desiredHashes }
+            for (h in stale) {
+                activeTokenJobs.remove(h)?.cancel()
+            }
+            for (hash in desiredHashes) {
+                if (activeTokenJobs[hash]?.isActive == true) continue
+                activeTokenJobs[hash] = serviceScope.launch {
+                    runTokenLoop(hash)
+                }
             }
         }
     }
@@ -134,15 +138,16 @@ class TelegramBotService : Service() {
             val pair = synchronized(groupedWorkflowsLock) { workflowsByTokenHash[tokenHash] }
                 ?: break
             val token = pair.first
-            val docs = pair.second
             val storedOffset = app.preferences.getTelegramOffset(tokenHash)
 
-            val res = poller.pollBatch(
+            val res = poller.pollBatchCancellable(
                 token = token,
                 currentOffset = storedOffset,
                 timeoutSecs = 25,
             )
-            if (res.nextOffset != null && res.nextOffset != storedOffset) {
+            coroutineContext.ensureActive()
+
+            if (storedOffset == null && res.error == null && res.nextOffset != null) {
                 app.preferences.setTelegramOffset(tokenHash, res.nextOffset)
             }
 
@@ -160,10 +165,16 @@ class TelegramBotService : Service() {
                 }
             }
 
+            val liveDocs = synchronized(groupedWorkflowsLock) {
+                workflowsByTokenHash[tokenHash]?.second
+            } ?: break
+
             for (evt in res.events) {
+                coroutineContext.ensureActive()
                 val msgText = (evt.payloadJson["text"] as? JsonPrimitive)?.content.orEmpty()
                 val chatId = (evt.payloadJson["chat_id"] as? JsonPrimitive)?.content.orEmpty()
-                for (doc in docs) {
+                for (doc in liveDocs) {
+                    coroutineContext.ensureActive()
                     val trig = doc.nodes.firstOrNull { it.typeId == "trigger.telegram_message" } ?: continue
                     val cmdFilter = (trig.params["command_filter"] as? JsonPrimitive)?.content.orEmpty()
                     val allowedChats = (trig.params["allowed_chat_ids"] as? JsonPrimitive)?.content.orEmpty()
@@ -184,19 +195,25 @@ class TelegramBotService : Service() {
                         )
                     }
                 }
+                app.preferences.setTelegramOffset(tokenHash, evt.updateId + 1L)
+            }
+            if (res.events.isEmpty() && res.nextOffset != null && res.nextOffset != storedOffset) {
+                app.preferences.setTelegramOffset(tokenHash, res.nextOffset)
             }
         }
     }
 
-    private fun stopAllAndExit() {
-        activeTokenJobs.values.forEach { it.cancel() }
-        activeTokenJobs.clear()
+    private fun stopAllAndExit(skippedMissingTokenCount: Int = 0) {
+        synchronized(activeJobsLock) {
+            activeTokenJobs.values.forEach { it.cancel() }
+            activeTokenJobs.clear()
+        }
         val app = application as MFlowApp
         app.preferences.telegramBotListeningEnabled = false
         _listenerState.value = BotListenerState(
             isRunning = false,
             activeBotCount = 0,
-            skippedMissingTokenCount = 0,
+            skippedMissingTokenCount = skippedMissingTokenCount,
             lastError = null,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -294,10 +311,9 @@ class TelegramBotService : Service() {
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, TelegramBotService::class.java).apply {
-                action = ACTION_STOP
-            }
-            context.startService(intent)
+            AppPreferences(context).telegramBotListeningEnabled = false
+            _listenerState.value = BotListenerState(isRunning = false)
+            context.stopService(Intent(context, TelegramBotService::class.java))
         }
     }
 }

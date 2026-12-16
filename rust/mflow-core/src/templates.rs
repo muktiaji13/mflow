@@ -336,10 +336,7 @@ pub fn default_templates() -> Vec<WorkflowDocument> {
         ],
         connections: vec![edge("c1", "n1", "trigger", "n2", "in")],
         variables: tg_vars,
-        settings: ExecutionSettings {
-            allow_background_execution: true,
-            ..ExecutionSettings::default()
-        },
+        settings: ExecutionSettings::default(),
         layout: layout_from(&[("n1", 60.0, 120.0), ("n2", 340.0, 120.0)]),
     };
 

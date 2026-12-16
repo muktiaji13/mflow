@@ -168,7 +168,9 @@ class WorkflowRunner(
             .filter { it.id in plan.entryNodes && it.typeId == "trigger.$triggerKind" }
             .map { it.id }
         val activeNodes = (if (matchingEntries.isNotEmpty()) matchingEntries else plan.entryNodes).toMutableSet()
-        val requiredPortsByNode = doc.connections.groupBy { it.toNode }
+        val requiredPortsByNode = doc.connections
+            .filter { it.fromPort != "error" }
+            .groupBy { it.toNode }
             .mapValues { (_, list) -> list.map { it.toPort }.toSet() }
         val activatedPortsByNode = mutableMapOf<String, MutableSet<String>>()
         val loopHandledNodes = mutableSetOf<String>()
@@ -191,6 +193,15 @@ class WorkflowRunner(
                 put("prev", lastOutput)
                 put("vars", JsonObject(runtimeVars))
             }
+            val wiredInputs = buildJsonObject {
+                for (conn in doc.connections) {
+                    if (conn.toNode == node.id) {
+                        val srcOut = nodeOutputs[conn.fromNode] ?: continue
+                        val valEl = srcOut[conn.fromPort] ?: srcOut["output"] ?: continue
+                        put(conn.toPort, valEl)
+                    }
+                }
+            }
 
             val timeoutSecs = node.timeoutSecs ?: effectiveSettings.perNodeTimeoutSecs
             var attempt = 0
@@ -207,6 +218,7 @@ class WorkflowRunner(
                             settings = effectiveSettings,
                             sharedTriggerText = sharedTriggerText,
                             triggerPayloadJson = triggerPayloadJson,
+                            wiredInputs = wiredInputs,
                         )
                     }
                     lastErr = null
@@ -248,6 +260,14 @@ class WorkflowRunner(
                 outcome
             } else {
                 val errMsg = redactPlainText(lastErr?.message ?: "Node execution error", secretValues)
+                val errorEdges = plan.outgoingEdges[node.id].orEmpty().filter { it.fromPort == "error" }
+                val errObj = buildJsonObject {
+                    put("error", errMsg)
+                    put("node_id", node.id)
+                    put("output", errMsg)
+                }
+                nodeOutputs[node.id] = errObj
+                lastOutput = errObj
                 nodeStates[node.id] = NodeRunState.FAILED
                 logs.add(
                     NodeExecutionLog(
@@ -260,7 +280,11 @@ class WorkflowRunner(
                         error = errMsg,
                     ),
                 )
-                if (!node.continueOnError) {
+                for (edge in errorEdges) {
+                    activeNodes.add(edge.toNode)
+                    activatedPortsByNode.getOrPut(edge.toNode) { mutableSetOf() }.add(edge.toPort)
+                }
+                if (!node.continueOnError && errorEdges.isEmpty()) {
                     overallStatus = "FAILED"
                 }
                 null
@@ -385,6 +409,7 @@ class WorkflowRunner(
                         }
                     } else if (!outcome.shouldStopBranch) {
                         for (edge in allEdges) {
+                            if (edge.fromPort == "error") continue
                             activeNodes.add(edge.toNode)
                             activatedPortsByNode.getOrPut(edge.toNode) { mutableSetOf() }.add(edge.toPort)
                         }
@@ -392,6 +417,7 @@ class WorkflowRunner(
                 } else if (!outcome.shouldStopBranch) {
                     val edges = plan.outgoingEdges[nodeId].orEmpty()
                     for (edge in edges) {
+                        if (edge.fromPort == "error") continue
                         if (outcome.activeOutPort == null || edge.fromPort == outcome.activeOutPort) {
                             activeNodes.add(edge.toNode)
                             activatedPortsByNode.getOrPut(edge.toNode) { mutableSetOf() }.add(edge.toPort)

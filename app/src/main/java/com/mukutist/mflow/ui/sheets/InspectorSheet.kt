@@ -171,7 +171,7 @@ fun InspectorSheet(
                                                 ),
                                             )
                                         },
-                                        label = { Text(opt) },
+                                        label = { Text(opt.ifEmpty { "Plain" }) },
                                     )
                                 }
                             }

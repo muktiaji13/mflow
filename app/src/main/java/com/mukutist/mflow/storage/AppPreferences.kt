@@ -57,6 +57,17 @@ class AppPreferences(context: Context) {
         }
     }
 
+    fun clearWorkflowSecret(workflowId: String, key: String) {
+        secretsPrefs.edit().remove("$workflowId:$key").apply()
+    }
+
+    fun clearWorkflowSecretsForFlow(workflowId: String) {
+        val prefix = "$workflowId:"
+        val edit = secretsPrefs.edit()
+        secretsPrefs.all.keys.filter { it.startsWith(prefix) }.forEach { edit.remove(it) }
+        edit.apply()
+    }
+
     fun getTelegramOffset(tokenHash: String): Long? {
         val k = "$KEY_TELEGRAM_OFFSET_PREFIX$tokenHash"
         return if (prefs.contains(k)) prefs.getLong(k, 0L) else null

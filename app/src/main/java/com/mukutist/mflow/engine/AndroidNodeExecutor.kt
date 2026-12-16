@@ -62,6 +62,7 @@ class AndroidNodeExecutor(
         settings: ExecutionSettings,
         sharedTriggerText: String?,
         triggerPayloadJson: JsonObject? = null,
+        wiredInputs: JsonObject = kotlinx.serialization.json.buildJsonObject {},
     ): NodeExecutionOutcome {
         val canonicalType = when (node.typeId) {
             "file.list" -> "file.list_dir"
@@ -657,17 +658,23 @@ class AndroidNodeExecutor(
             }
             "telegram.send_message" -> {
                 val botToken = resolveTelegramToken(node, contextJson, variables)
-                val chatId = resolveParamString(node, "chat_id", contextJson)
+                val chatId = wiredString(wiredInputs, "chat_id")
                     .trim()
+                    .ifBlank { resolveParamString(node, "chat_id", contextJson).trim() }
                     .ifBlank { upstreamStringField(contextJson, "chat_id") }
                 require(chatId.isNotEmpty()) {
                     "telegram.send_message requires non-empty chat_id."
                 }
-                val text = resolveParamString(node, "text", contextJson)
-                    .ifBlank {
-                        upstreamStringField(contextJson, "text")
-                            .ifBlank { upstreamStringField(contextJson, "output") }
-                    }
+                val wiredText = wiredString(wiredInputs, "text")
+                val text = if (wiredText.isNotEmpty()) {
+                    wiredText
+                } else {
+                    resolveParamString(node, "text", contextJson)
+                        .ifBlank {
+                            upstreamStringField(contextJson, "text")
+                                .ifBlank { upstreamStringField(contextJson, "output") }
+                        }
+                }
                 require(text.isNotEmpty()) {
                     "telegram.send_message requires non-empty text."
                 }
@@ -719,17 +726,24 @@ class AndroidNodeExecutor(
             }
             "telegram.send_document" -> {
                 val botToken = resolveTelegramToken(node, contextJson, variables)
-                val chatId = resolveParamString(node, "chat_id", contextJson)
+                val chatId = wiredString(wiredInputs, "chat_id")
                     .trim()
+                    .ifBlank { resolveParamString(node, "chat_id", contextJson).trim() }
                     .ifBlank { upstreamStringField(contextJson, "chat_id") }
                 require(chatId.isNotEmpty()) {
                     "telegram.send_document requires non-empty chat_id."
                 }
-                val rawFilePath = resolveParamString(node, "file_path", contextJson)
+                val rawFilePath = wiredString(wiredInputs, "file")
                     .trim()
-                    .ifBlank { upstreamStringField(contextJson, "path") }
+                    .ifBlank { resolveParamString(node, "file_path", contextJson).trim() }
+                    .ifBlank {
+                        upstreamStringField(contextJson, "path")
+                            .ifBlank { upstreamStringField(contextJson, "file") }
+                            .ifBlank { upstreamStringField(contextJson, "output") }
+                    }
                 val safeRelPath = SafePath.normalizeRelative(rawFilePath)
-                val fileBytes = workspace.readBytes(safeRelPath)
+                val uploadLimit = settings.maxDownloadBytes.coerceIn(1L, 50L * 1024L * 1024L)
+                val fileBytes = workspace.readBytes(safeRelPath, uploadLimit)
                 val fileName = SafePath.sanitizeFilename(safeRelPath.substringAfterLast('/'), "document.bin")
                 val caption = resolveParamString(node, "caption", contextJson)
                 val endpoint = "${telegramApiBaseUrl.trimEnd('/')}/bot$botToken/sendDocument"
@@ -844,16 +858,23 @@ class AndroidNodeExecutor(
         contextJson: JsonObject,
         variables: MutableMap<String, JsonElement>,
     ): String {
-        val raw = resolveParamString(node, "bot_token", contextJson).trim()
-        val resolved = if (raw.isNotEmpty() && !raw.contains("{{")) {
-            raw
-        } else {
+        val rawTemplate = node.params["bot_token"]?.let { displayElement(it) }?.trim().orEmpty()
+        val resolved = if (rawTemplate.isEmpty()) {
             (variables["telegram_bot_token"] as? JsonPrimitive)?.content?.trim().orEmpty()
+        } else if (rawTemplate.contains("{{")) {
+            MFlowCoreBridge.renderTemplate(rawTemplate, contextJson).trim()
+        } else {
+            rawTemplate
         }
-        require(resolved.isNotEmpty()) {
+        require(resolved.isNotEmpty() && !resolved.contains("{{")) {
             "Telegram bot_token is required. Configure token in Workflow Tokens."
         }
         return resolved
+    }
+
+    private fun wiredString(wiredInputs: JsonObject, port: String): String {
+        val el = wiredInputs[port] ?: return ""
+        return displayElement(el)
     }
 
     private fun upstreamStringField(contextJson: JsonObject, field: String): String {

@@ -257,24 +257,24 @@ class WorkspaceStorage private constructor(
         return target.delete()
     }
 
-    fun readBytes(relativePath: String): ByteArray {
+    fun readBytes(relativePath: String, maxBytes: Long = 16L * 1024L * 1024L): ByteArray {
         val segments = SafePath.splitSegments(relativePath)
         val safRoot = activeSafRoot()
         if (safRoot != null && contentResolver != null) {
             val file = findSafFile(safRoot, segments)
                 ?: throw IllegalArgumentException("Workspace file not found: $relativePath")
             require(!file.isDirectory) { "Cannot read directory bytes: $relativePath" }
-            require(file.length() <= 16L * 1024L * 1024L) {
-                "File exceeds 16 MiB limit."
+            require(file.length() <= maxBytes) {
+                "File exceeds $maxBytes byte limit."
             }
             contentResolver.openInputStream(file.uri)?.use {
-                return readBoundedStreamBytes(it, 16L * 1024L * 1024L)
+                return readBoundedStreamBytes(it, maxBytes)
             } ?: throw IllegalStateException("Unable to open file stream: $relativePath")
         }
 
         val target = resolveLocalFile(segments)
         require(target.exists() && target.isFile) { "Workspace file not found: $relativePath" }
-        require(target.length() <= 16L * 1024L * 1024L) { "File exceeds 16 MiB limit." }
+        require(target.length() <= maxBytes) { "File exceeds $maxBytes byte limit." }
         return target.readBytes()
     }
 
