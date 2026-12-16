@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -80,6 +81,7 @@ fun EditorScreen(
     onCancelRun: () -> Unit,
     onStoreSecret: (workflowId: String, key: String, value: String) -> Unit,
     onBack: () -> Unit,
+    onConfigureTokens: ((WorkflowDocument) -> Unit)? = null,
 ) {
     var doc by remember(initialDoc.id) { mutableStateOf(initialDoc) }
     var undoStack by remember(initialDoc.id) { mutableStateOf<List<WorkflowDocument>>(emptyList()) }
@@ -156,6 +158,21 @@ fun EditorScreen(
                         },
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                    }
+                    IconButton(
+                        onClick = {
+                            if (onConfigureTokens != null) {
+                                onConfigureTokens(doc)
+                            } else {
+                                showVariablesDialog = true
+                            }
+                        },
+                    ) {
+                        Icon(
+                            Icons.Default.VpnKey,
+                            contentDescription = "Tokens",
+                            tint = MFlowColors.WireIceBlue,
+                        )
                     }
                     IconButton(onClick = { onSaveWorkflow(doc) }) {
                         Icon(Icons.Default.Save, contentDescription = "Save", tint = MFlowColors.SoftBlue)

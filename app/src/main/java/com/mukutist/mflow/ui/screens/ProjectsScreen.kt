@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -55,6 +57,7 @@ import com.mukutist.mflow.model.RunProgress
 import com.mukutist.mflow.model.WorkflowDocument
 import com.mukutist.mflow.storage.StoredFlowSummary
 import com.mukutist.mflow.ui.theme.MFlowColors
+import com.mukutist.mflow.worker.BotListenerState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,6 +76,11 @@ fun ProjectsScreen(
     onExportFlow: (WorkflowDocument) -> Unit,
     onDeleteFlow: (WorkflowDocument) -> Unit,
     onOpenSettings: () -> Unit,
+    botListenerState: BotListenerState = BotListenerState(),
+    firstMissingTokenFlow: WorkflowDocument? = null,
+    onToggleBotListener: (Boolean) -> Unit = {},
+    onToggleWorkflowEnabled: (WorkflowDocument, Boolean) -> Unit = { _, _ -> },
+    onConfigureTokens: (WorkflowDocument) -> Unit = {},
 ) {
     var pendingDelete by remember { mutableStateOf<WorkflowDocument?>(null) }
 
@@ -177,6 +185,75 @@ fun ProjectsScreen(
                                 Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Import .flow")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Telegram Bot Listener Control Card
+            item {
+                val dotColor = when {
+                    botListenerState.isRunning && botListenerState.skippedMissingTokenCount > 0 -> MFlowColors.Warning
+                    botListenerState.isRunning -> MFlowColors.Success
+                    botListenerState.lastError != null -> MFlowColors.Error
+                    else -> MFlowColors.TextMuted
+                }
+                val statusSummary = when {
+                    botListenerState.isRunning && botListenerState.skippedMissingTokenCount > 0 ->
+                        "Active: ${botListenerState.activeBotCount} bot (${botListenerState.skippedMissingTokenCount} need token)"
+                    botListenerState.isRunning ->
+                        "Active: listening ${botListenerState.activeBotCount} Telegram bot flow${if (botListenerState.activeBotCount == 1) "" else "s"}"
+                    botListenerState.lastError != null ->
+                        botListenerState.lastError
+                    firstMissingTokenFlow != null ->
+                        "Token needed for '${firstMissingTokenFlow.name}'"
+                    else ->
+                        "Stopped (foreground polling off)"
+                }
+                Surface(
+                    color = MFlowColors.SurfaceElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MFlowColors.NodeBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Telegram Bot Listener",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MFlowColors.TextPrimary,
+                                )
+                                Text(
+                                    text = statusSummary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (botListenerState.isRunning) MFlowColors.WireIceBlue else MFlowColors.TextMuted,
+                                )
+                            }
+                            Switch(
+                                checked = botListenerState.isRunning,
+                                onCheckedChange = onToggleBotListener,
+                            )
+                        }
+                        if (firstMissingTokenFlow != null) {
+                            OutlinedButton(onClick = { onConfigureTokens(firstMissingTokenFlow) }) {
+                                Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Setup Token (${firstMissingTokenFlow.name})")
                             }
                         }
                     }
@@ -295,6 +372,7 @@ fun ProjectsScreen(
                 items(flows, key = { it.document.id }) { item ->
                     val doc = item.document
                     val hasSchedule = doc.nodes.any { it.typeId == "trigger.schedule" }
+                    val hasTelegram = doc.nodes.any { it.typeId == "trigger.telegram_message" || it.typeId.startsWith("telegram.") }
                     Surface(
                         color = MFlowColors.NodeCard,
                         shape = RoundedCornerShape(14.dp),
@@ -303,46 +381,70 @@ fun ProjectsScreen(
                             .fillMaxWidth()
                             .clickable { onOpenFlow(doc) },
                     ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = doc.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MFlowColors.TextPrimary,
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = buildString {
-                                        append("${doc.nodes.size} nodes, ${doc.connections.size} wires")
-                                        if (hasSchedule) append(" | Scheduled")
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (hasSchedule) MFlowColors.WireIceBlue else MFlowColors.TextMuted,
-                                )
-                            }
-                            IconButton(onClick = { onRunFlow(doc) }) {
-                                Icon(
-                                    Icons.Default.PlayArrow,
-                                    contentDescription = "Run",
-                                    tint = MFlowColors.Success,
-                                )
-                            }
-                            IconButton(onClick = { onExportFlow(doc) }) {
-                                Icon(
-                                    Icons.Default.Download,
-                                    contentDescription = "Export .flow",
-                                    tint = MFlowColors.SoftBlue,
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = doc.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MFlowColors.TextPrimary,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = buildString {
+                                            append("${doc.nodes.size} nodes, ${doc.connections.size} wires")
+                                            if (hasTelegram) append(" | Telegram Bot")
+                                            if (hasSchedule) append(" | Scheduled")
+                                            if (!doc.enabled) append(" | Disabled")
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (hasTelegram || hasSchedule) MFlowColors.WireIceBlue else MFlowColors.TextMuted,
+                                    )
+                                }
+                                Switch(
+                                    checked = doc.enabled,
+                                    onCheckedChange = { enabled -> onToggleWorkflowEnabled(doc, enabled) },
                                 )
                             }
-                            IconButton(onClick = { pendingDelete = doc }) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = "Delete",
-                                    tint = MFlowColors.Error,
-                                )
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (hasTelegram || doc.variables.values.any { it.secret }) {
+                                    IconButton(onClick = { onConfigureTokens(doc) }) {
+                                        Icon(
+                                            Icons.Default.VpnKey,
+                                            contentDescription = "Configure Tokens",
+                                            tint = MFlowColors.WireIceBlue,
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = { onRunFlow(doc) }) {
+                                    Icon(
+                                        Icons.Default.PlayArrow,
+                                        contentDescription = "Run",
+                                        tint = MFlowColors.Success,
+                                    )
+                                }
+                                IconButton(onClick = { onExportFlow(doc) }) {
+                                    Icon(
+                                        Icons.Default.Download,
+                                        contentDescription = "Export .flow",
+                                        tint = MFlowColors.SoftBlue,
+                                    )
+                                }
+                                IconButton(onClick = { pendingDelete = doc }) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Delete",
+                                        tint = MFlowColors.Error,
+                                    )
+                                }
                             }
                         }
                     }

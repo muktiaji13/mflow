@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.mukutist.mflow.model.MissingSecretReq
 import com.mukutist.mflow.model.NodeInstance
 import com.mukutist.mflow.model.NodePosition
 import com.mukutist.mflow.model.WorkflowDocument
@@ -30,8 +31,11 @@ import com.mukutist.mflow.nativebridge.MFlowCoreBridge
 import com.mukutist.mflow.ui.screens.EditorScreen
 import com.mukutist.mflow.ui.screens.ProjectsScreen
 import com.mukutist.mflow.ui.screens.SettingsScreen
+import com.mukutist.mflow.ui.sheets.SecretTokenDialog
 import com.mukutist.mflow.ui.theme.MFlowTheme
 import com.mukutist.mflow.worker.FlowScheduler
+import com.mukutist.mflow.worker.TelegramBotService
+import com.mukutist.mflow.worker.TelegramPoller
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
@@ -42,6 +46,13 @@ class MainActivity : ComponentActivity() {
     private val refreshTrigger = mutableStateOf(0)
     private var pendingExportDoc: WorkflowDocument? = null
     private val pendingSharePrompt = mutableStateOf<Pair<WorkflowDocument, String>?>(null)
+    private val pendingTokenPrompt = mutableStateOf<TokenPromptState?>(null)
+
+    private data class TokenPromptState(
+        val doc: WorkflowDocument,
+        val missing: List<MissingSecretReq>,
+        val afterSaveAction: (() -> Unit)? = null,
+    )
 
     private val pickSafTreeLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
@@ -76,6 +87,8 @@ class MainActivity : ComponentActivity() {
                     FlowScheduler.scheduleWorkflow(this, doc)
                     refreshTrigger.value++
                     Toast.makeText(this, "Imported '${doc.name}'", Toast.LENGTH_SHORT).show()
+                    promptMissingTokensIfAny(doc)
+                    TelegramBotService.syncIfRunning(this)
                 } else {
                     Toast.makeText(this, "Invalid .flow file format.", Toast.LENGTH_LONG).show()
                 }
@@ -152,11 +165,41 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                val tokenPrompt = pendingTokenPrompt.value
+                if (tokenPrompt != null) {
+                    SecretTokenDialog(
+                        workflowName = tokenPrompt.doc.name,
+                        missingSecrets = tokenPrompt.missing,
+                        onSave = { enteredSecrets ->
+                            enteredSecrets.forEach { (key, value) ->
+                                app.preferences.setWorkflowSecret(tokenPrompt.doc.id, key, value)
+                            }
+                            refreshTrigger.value++
+                            TelegramBotService.syncIfRunning(this@MainActivity)
+                            val callback = tokenPrompt.afterSaveAction
+                            pendingTokenPrompt.value = null
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Saved token for '${tokenPrompt.doc.name}'",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            callback?.invoke()
+                        },
+                        onDismiss = { pendingTokenPrompt.value = null },
+                    )
+                }
+
                 val navController = rememberNavController()
                 val catalog = remember { MFlowCoreBridge.loadCatalog() }
                 val templates = remember { MFlowCoreBridge.loadDefaultTemplates() }
                 val triggerTick by refreshTrigger
                 val flows = remember(triggerTick) { app.workspaceStorage.listFlows() }
+                val botListenerState by TelegramBotService.listenerState.collectAsState()
+                val firstMissingTokenFlow = remember(flows, triggerTick) {
+                    flows.map { it.document }.firstOrNull { doc ->
+                        doc.enabled && inspectMissingSecrets(doc).isNotEmpty()
+                    }
+                }
                 val runProgress by app.runner.progress.collectAsState()
                 val history = remember(triggerTick, runProgress.finishedAtMs) {
                     app.historyStore.recentRuns(limit = 50)
@@ -213,6 +256,8 @@ class MainActivity : ComponentActivity() {
                                 activeDoc = cloned
                                 refreshTrigger.value++
                                 navController.navigate("editor")
+                                promptMissingTokensIfAny(cloned)
+                                TelegramBotService.syncIfRunning(this@MainActivity)
                             },
                             onImportFlow = {
                                 importFlowLauncher.launch(arrayOf("*/*"))
@@ -222,8 +267,7 @@ class MainActivity : ComponentActivity() {
                                 navController.navigate("editor")
                             },
                             onRunFlow = { doc ->
-                                ensureNotifIfNeeded(doc)
-                                app.runner.launch(doc, triggerKind = "manual")
+                                launchWorkflowWithTokenCheck(doc)
                             },
                             onExportFlow = { doc ->
                                 pendingExportDoc = doc
@@ -233,8 +277,28 @@ class MainActivity : ComponentActivity() {
                                 FlowScheduler.cancelWorkflow(this@MainActivity, doc.id)
                                 app.workspaceStorage.deleteFlow(doc.id)
                                 refreshTrigger.value++
+                                TelegramBotService.syncIfRunning(this@MainActivity)
                             },
                             onOpenSettings = { navController.navigate("settings") },
+                            botListenerState = botListenerState,
+                            firstMissingTokenFlow = firstMissingTokenFlow,
+                            onToggleBotListener = { enabled ->
+                                if (enabled) {
+                                    startTelegramListenerWithCheck()
+                                } else {
+                                    TelegramBotService.stop(this@MainActivity)
+                                }
+                            },
+                            onToggleWorkflowEnabled = { doc, enabled ->
+                                val updated = doc.copy(enabled = enabled)
+                                app.workspaceStorage.saveFlow(updated)
+                                FlowScheduler.scheduleWorkflow(this@MainActivity, updated)
+                                refreshTrigger.value++
+                                TelegramBotService.syncIfRunning(this@MainActivity)
+                            },
+                            onConfigureTokens = { doc ->
+                                openTokensDialogForWorkflow(doc)
+                            },
                         )
                     }
 
@@ -252,16 +316,21 @@ class MainActivity : ComponentActivity() {
                                     FlowScheduler.scheduleWorkflow(this@MainActivity, updated)
                                     activeDoc = updated
                                     refreshTrigger.value++
+                                    TelegramBotService.syncIfRunning(this@MainActivity)
                                 },
                                 onRunWorkflow = { updated ->
-                                    ensureNotifIfNeeded(updated)
-                                    app.runner.launch(updated, triggerKind = "manual")
+                                    launchWorkflowWithTokenCheck(updated)
                                 },
                                 onCancelRun = { app.runner.cancel() },
                                 onStoreSecret = { wfId, k, v ->
                                     app.preferences.setWorkflowSecret(wfId, k, v)
+                                    refreshTrigger.value++
+                                    TelegramBotService.syncIfRunning(this@MainActivity)
                                 },
                                 onBack = { navController.popBackStack() },
+                                onConfigureTokens = { doc ->
+                                    openTokensDialogForWorkflow(doc)
+                                },
                             )
                         }
                     }
@@ -347,10 +416,94 @@ class MainActivity : ComponentActivity() {
         private const val MAX_IMPORT_FLOW_BYTES = 2 * 1024 * 1024
     }
 
-    private fun ensureNotifIfNeeded(doc: WorkflowDocument) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            doc.nodes.any { it.typeId == "android.notification" }
-        ) {
+    private fun inspectMissingSecrets(doc: WorkflowDocument): List<MissingSecretReq> {
+        val storedKeys = app.preferences.listWorkflowSecretKeys(doc.id)
+        return MFlowCoreBridge.missingRequiredSecrets(doc, storedKeys)
+    }
+
+    private fun promptMissingTokensIfAny(
+        doc: WorkflowDocument,
+        afterSaveAction: (() -> Unit)? = null,
+    ): Boolean {
+        val missing = inspectMissingSecrets(doc)
+        if (missing.isEmpty()) return false
+        pendingTokenPrompt.value = TokenPromptState(
+            doc = doc,
+            missing = missing,
+            afterSaveAction = afterSaveAction,
+        )
+        return true
+    }
+
+    private fun openTokensDialogForWorkflow(doc: WorkflowDocument) {
+        val missing = inspectMissingSecrets(doc).associateBy { it.varName }.toMutableMap()
+        doc.variables.forEach { (k, v) ->
+            if (v.secret && !missing.containsKey(k)) {
+                missing[k] = MissingSecretReq(
+                    varName = k,
+                    description = v.description.ifBlank { "Secret variable (saved locally on device)" },
+                    isTelegramToken = k.contains("telegram") || k.contains("bot_token"),
+                    nodeIds = emptyList(),
+                )
+            }
+        }
+        if (doc.nodes.any { it.typeId.contains("telegram") } && !missing.containsKey("telegram_bot_token")) {
+            missing["telegram_bot_token"] = MissingSecretReq(
+                varName = "telegram_bot_token",
+                description = "Telegram bot token from @BotFather",
+                isTelegramToken = true,
+                nodeIds = doc.nodes.filter { it.typeId.contains("telegram") }.map { it.id },
+            )
+        }
+        if (missing.isEmpty()) {
+            missing["telegram_bot_token"] = MissingSecretReq(
+                varName = "telegram_bot_token",
+                description = "Add or update a secret token variable for this workflow",
+                isTelegramToken = true,
+                nodeIds = emptyList(),
+            )
+        }
+        pendingTokenPrompt.value = TokenPromptState(
+            doc = doc,
+            missing = missing.values.toList(),
+        )
+    }
+
+    private fun launchWorkflowWithTokenCheck(doc: WorkflowDocument) {
+        if (promptMissingTokensIfAny(doc) { launchWorkflowWithTokenCheck(doc) }) {
+            return
+        }
+        ensureNotifIfNeeded(doc)
+        app.runner.launch(doc, triggerKind = "manual")
+    }
+
+    private fun startTelegramListenerWithCheck() {
+        ensureForegroundNotifPermission()
+        val tgFlows = app.workspaceStorage.listFlows()
+            .map { it.document }
+            .filter { it.enabled && it.nodes.any { n -> n.typeId == "trigger.telegram_message" } }
+
+        if (tgFlows.isEmpty()) {
+            Toast.makeText(this, "Enable at least one Telegram Bot workflow first.", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val ready = tgFlows.filter { TelegramPoller.resolveWorkflowToken(it, app.preferences).isNotEmpty() }
+        val missing = tgFlows.filter { TelegramPoller.resolveWorkflowToken(it, app.preferences).isEmpty() }
+
+        if (ready.isEmpty() && missing.isNotEmpty()) {
+            val target = missing.first()
+            if (!promptMissingTokensIfAny(target) { startTelegramListenerWithCheck() }) {
+                openTokensDialogForWorkflow(target)
+            }
+            return
+        }
+
+        TelegramBotService.startOrSync(this)
+    }
+
+    private fun ensureForegroundNotifPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.POST_NOTIFICATIONS,
@@ -358,6 +511,14 @@ class MainActivity : ComponentActivity() {
             if (!granted) {
                 requestNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+    }
+
+    private fun ensureNotifIfNeeded(doc: WorkflowDocument) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            doc.nodes.any { it.typeId == "android.notification" }
+        ) {
+            ensureForegroundNotifPermission()
         }
     }
 }
