@@ -10,3 +10,4 @@ dist/
 *.iml
 .DS_Store
 .superpowers/
+.worktrees/
