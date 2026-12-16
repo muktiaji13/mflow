@@ -17,11 +17,21 @@ fn param_text(key: &str, label: &str, default_val: &str, required: bool, hint: &
 }
 
 fn param_secret(key: &str, label: &str, required: bool, hint: &str) -> ParamSpec {
+    param_secret_with_default(key, label, "", required, hint)
+}
+
+fn param_secret_with_default(
+    key: &str,
+    label: &str,
+    default_val: &str,
+    required: bool,
+    hint: &str,
+) -> ParamSpec {
     ParamSpec {
         key: key.to_string(),
         label: label.to_string(),
         kind: ParamKind::Secret,
-        default_value: json!(""),
+        default_value: json!(default_val),
         required,
         options: Vec::new(),
         hint: hint.to_string(),
@@ -149,6 +159,62 @@ pub fn build_catalog() -> &'static [NodeSpec] {
                     PortDef::new("shared_text", "Shared Text", FlowValueType::String, false),
                 ],
                 vec![param_text("fallback_text", "Test Input Text", "", false, "Used during manual editor tests")],
+            ),
+            spec(
+                "trigger.telegram_message",
+                "Telegram Bot Message",
+                "Listens for incoming Telegram bot chat messages via lightweight getUpdates long-polling.",
+                NodeCategory::Triggers,
+                vec![],
+                vec![
+                    PortDef::new("trigger", "Trigger", FlowValueType::Any, false),
+                    PortDef::new("text", "Message Text", FlowValueType::String, false),
+                    PortDef::new("command", "Command", FlowValueType::String, false),
+                    PortDef::new("args", "Command Args", FlowValueType::String, false),
+                    PortDef::new("chat_id", "Chat ID", FlowValueType::String, false),
+                    PortDef::new("user_id", "User ID", FlowValueType::String, false),
+                    PortDef::new("username", "Username", FlowValueType::String, false),
+                    PortDef::new("first_name", "First Name", FlowValueType::String, false),
+                    PortDef::new("message_id", "Message ID", FlowValueType::Number, false),
+                    PortDef::new("message", "Message Object", FlowValueType::Object, false),
+                ],
+                vec![
+                    param_secret_with_default(
+                        "bot_token",
+                        "Bot Token",
+                        "{{vars.telegram_bot_token}}",
+                        true,
+                        "Telegram bot token from @BotFather or {{vars.telegram_bot_token}}",
+                    ),
+                    param_text(
+                        "command_filter",
+                        "Command Filter",
+                        "",
+                        false,
+                        "Optional comma-separated commands/prefixes (e.g. /start,/status). Empty accepts all text chats.",
+                    ),
+                    param_text(
+                        "allowed_chat_ids",
+                        "Allowed Chat IDs",
+                        "",
+                        false,
+                        "Optional comma-separated chat ID allowlist. Empty accepts any chat.",
+                    ),
+                    param_text(
+                        "sample_text",
+                        "Sample Text (Manual Run)",
+                        "/status",
+                        false,
+                        "Fallback text when manually clicking Run in the editor.",
+                    ),
+                    param_text(
+                        "sample_chat_id",
+                        "Sample Chat ID (Manual Run)",
+                        "",
+                        false,
+                        "Optional fallback chat ID when manually testing sends in the editor.",
+                    ),
+                ],
             ),
             // Files (SAF workspace)
             spec(
@@ -509,6 +575,111 @@ pub fn build_catalog() -> &'static [NodeSpec] {
                     param_text("target_package", "Target Package (optional)", "", false, "Optional explicit app package ID"),
                     param_text("mime_type", "MIME Type", "text/plain", false, "Optional MIME type for SEND"),
                     param_multiline("extras_json", "Extras (JSON Object)", "{}", false, "Optional JSON extras map"),
+                ],
+            ),
+            // Telegram Bot
+            spec(
+                "telegram.send_message",
+                "Telegram Send Message",
+                "Sends a text message or reply through the Telegram Bot API.",
+                NodeCategory::Telegram,
+                vec![
+                    PortDef::new("in", "Trigger", FlowValueType::Any, false),
+                    PortDef::new("chat_id", "Chat ID", FlowValueType::Any, false),
+                    PortDef::new("text", "Text", FlowValueType::Any, false),
+                ],
+                vec![
+                    PortDef::new("message_id", "Message ID", FlowValueType::Number, false),
+                    PortDef::new("ok", "OK", FlowValueType::Boolean, false),
+                    PortDef::new("response", "API Response", FlowValueType::Object, false),
+                    PortDef::new("error", "Error", FlowValueType::Object, false),
+                ],
+                vec![
+                    param_secret_with_default(
+                        "bot_token",
+                        "Bot Token",
+                        "{{vars.telegram_bot_token}}",
+                        true,
+                        "Telegram bot token or {{vars.telegram_bot_token}}",
+                    ),
+                    param_text(
+                        "chat_id",
+                        "Chat ID",
+                        "{{n1.chat_id}}",
+                        false,
+                        "Target Telegram chat_id or expression (falls back to connected chat_id port)",
+                    ),
+                    param_multiline(
+                        "text",
+                        "Message Text",
+                        "{{n1.text}}",
+                        false,
+                        "Message body or template (falls back to connected text port)",
+                    ),
+                    param_text(
+                        "reply_to_message_id",
+                        "Reply To Message ID",
+                        "",
+                        false,
+                        "Optional message_id to reply to",
+                    ),
+                    {
+                        let mut p = param_select(
+                            "parse_mode",
+                            "Parse Mode",
+                            "",
+                            &["", "Markdown", "HTML"],
+                            "Formatting mode (optional)",
+                        );
+                        p.required = false;
+                        p
+                    },
+                ],
+            ),
+            spec(
+                "telegram.send_document",
+                "Telegram Send Document",
+                "Uploads and sends a workspace file as a Telegram document.",
+                NodeCategory::Telegram,
+                vec![
+                    PortDef::new("in", "Trigger", FlowValueType::Any, false),
+                    PortDef::new("file", "File", FlowValueType::FileRef, false),
+                ],
+                vec![
+                    PortDef::new("message_id", "Message ID", FlowValueType::Number, false),
+                    PortDef::new("ok", "OK", FlowValueType::Boolean, false),
+                    PortDef::new("response", "API Response", FlowValueType::Object, false),
+                    PortDef::new("error", "Error", FlowValueType::Object, false),
+                ],
+                vec![
+                    param_secret_with_default(
+                        "bot_token",
+                        "Bot Token",
+                        "{{vars.telegram_bot_token}}",
+                        true,
+                        "Telegram bot token or {{vars.telegram_bot_token}}",
+                    ),
+                    param_text(
+                        "chat_id",
+                        "Chat ID",
+                        "{{n1.chat_id}}",
+                        false,
+                        "Target Telegram chat_id or expression",
+                    ),
+                    param_text(
+                        "file_path",
+                        "File Path",
+                        "",
+                        false,
+                        "Workspace file path to send (falls back to upstream file port)",
+                    ),
+                    param_text(
+                        "caption",
+                        "Caption",
+                        "",
+                        false,
+                        "Optional file caption",
+                    ),
                 ],
             ),
         ]

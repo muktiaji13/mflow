@@ -1,6 +1,6 @@
 use crate::schema::{
     CanvasLayout, Connection, ExecutionSettings, NodeInstance, NodePosition, WorkflowDocument,
-    FLOW_SCHEMA_VERSION,
+    WorkflowVariable, FLOW_SCHEMA_VERSION,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -292,6 +292,57 @@ pub fn default_templates() -> Vec<WorkflowDocument> {
         ]),
     };
 
+    let mut tg_vars = BTreeMap::new();
+    tg_vars.insert(
+        "telegram_bot_token".to_string(),
+        WorkflowVariable {
+            value: json!(""),
+            secret: true,
+            description: "Telegram Bot token from @BotFather (stored locally outside exported .flow files)"
+                .to_string(),
+        },
+    );
+    let telegram_bot_flow = WorkflowDocument {
+        schema_version: FLOW_SCHEMA_VERSION,
+        id: "tpl-telegram-bot".to_string(),
+        name: "Telegram Bot Auto-Reply".to_string(),
+        workflow_version: "0.1.0".to_string(),
+        description: "Listens for incoming Telegram bot chats/commands via @BotFather token and replies automatically.".to_string(),
+        category_group: "Telegram".to_string(),
+        enabled: true,
+        nodes: vec![
+            make_node(
+                "n1",
+                "trigger.telegram_message",
+                "Telegram Trigger",
+                json!({
+                    "bot_token": "{{vars.telegram_bot_token}}",
+                    "command_filter": "",
+                    "allowed_chat_ids": "",
+                    "sample_text": "/status",
+                    "sample_chat_id": ""
+                }),
+            ),
+            make_node(
+                "n2",
+                "telegram.send_message",
+                "Reply to Chat",
+                json!({
+                    "bot_token": "{{vars.telegram_bot_token}}",
+                    "chat_id": "{{n1.chat_id}}",
+                    "text": "Halo {{n1.first_name}}! Pesan diterima: {{n1.text}}"
+                }),
+            ),
+        ],
+        connections: vec![edge("c1", "n1", "trigger", "n2", "in")],
+        variables: tg_vars,
+        settings: ExecutionSettings {
+            allow_background_execution: true,
+            ..ExecutionSettings::default()
+        },
+        layout: layout_from(&[("n1", 60.0, 120.0), ("n2", 340.0, 120.0)]),
+    };
+
     vec![
         api_flow,
         share_flow,
@@ -299,5 +350,6 @@ pub fn default_templates() -> Vec<WorkflowDocument> {
         webhook_flow,
         intent_flow,
         share_hash_flow,
+        telegram_bot_flow,
     ]
 }

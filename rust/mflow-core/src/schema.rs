@@ -22,6 +22,7 @@ pub struct ExecutionSettings {
     pub per_node_timeout_secs: u64,
     pub https_only: bool,
     pub max_download_bytes: u64,
+    pub allow_background_execution: bool,
 }
 
 impl Default for ExecutionSettings {
@@ -31,6 +32,7 @@ impl Default for ExecutionSettings {
             per_node_timeout_secs: 30,
             https_only: false,
             max_download_bytes: 16 * 1024 * 1024,
+            allow_background_execution: false,
         }
     }
 }

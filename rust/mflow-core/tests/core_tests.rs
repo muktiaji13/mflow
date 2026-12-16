@@ -7,7 +7,7 @@ use mflow_core::schema::{
 use mflow_core::templates::default_templates;
 use mflow_core::transform::{eval_transform, TransformRequest};
 use mflow_core::types::FlowValueType;
-use mflow_core::validator::validate_workflow;
+use mflow_core::validator::{missing_required_secrets, validate_workflow};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -144,13 +144,16 @@ fn catalog_exposes_compatible_mobile_nodes() {
         "android.device_info",
         "android.send_intent",
         "notify.webhook",
+        "trigger.telegram_message",
+        "telegram.send_message",
+        "telegram.send_document",
     ] {
         assert!(
             find_node_spec(required).is_some(),
             "missing node spec: {required}"
         );
     }
-    assert!(catalog.len() >= 32);
+    assert!(catalog.len() >= 35);
 
     let logic_if = find_node_spec("logic.if").unwrap();
     assert!(logic_if.inputs.iter().any(|p| p.id == "value"));
@@ -360,7 +363,8 @@ fn transforms_render_templates_json_regex_sha256_and_redact_secrets() {
 #[test]
 fn starter_templates_validate_cleanly() {
     let templates = default_templates();
-    assert_eq!(templates.len(), 6);
+    assert_eq!(templates.len(), 7);
+    assert!(templates.iter().any(|t| t.id == "tpl-telegram-bot"));
     for tpl in templates {
         let report = validate_workflow(&tpl);
         assert!(
@@ -369,4 +373,94 @@ fn starter_templates_validate_cleanly() {
             tpl.name, report.errors
         );
     }
+}
+
+#[test]
+fn telegram_missing_secrets_export_scrub_and_bot_url_redaction() {
+    let mut vars = BTreeMap::new();
+    vars.insert(
+        "telegram_bot_token".to_string(),
+        WorkflowVariable {
+            value: json!(""),
+            secret: true,
+            description: "Telegram bot token from @BotFather".to_string(),
+        },
+    );
+    let mut doc: WorkflowDocument = serde_json::from_value(json!({
+        "schema_version": FLOW_SCHEMA_VERSION,
+        "id": "wf-tg-test",
+        "name": "Telegram Secret Test",
+        "nodes": [
+            sample_node(
+                "n1",
+                "trigger.telegram_message",
+                json!({
+                    "bot_token": "{{vars.telegram_bot_token}}",
+                    "command_filter": "/status"
+                }),
+            ),
+            sample_node(
+                "n2",
+                "telegram.send_message",
+                json!({
+                    "bot_token": "{{vars.telegram_bot_token}}",
+                    "chat_id": "{{n1.chat_id}}",
+                    "text": "ok"
+                }),
+            )
+        ],
+        "connections": [
+            conn("c1", "n1", "trigger", "n2", "in")
+        ]
+    }))
+    .expect("deserialize telegram test workflow");
+    doc.variables = vars;
+    doc.settings.allow_background_execution = true;
+
+    let missing_initial = missing_required_secrets(&doc, &[]);
+    assert_eq!(missing_initial.len(), 1);
+    assert_eq!(missing_initial[0].var_name, "telegram_bot_token");
+    assert!(missing_initial[0].is_telegram_token);
+    assert_eq!(missing_initial[0].node_ids, vec!["n1", "n2"]);
+
+    let cleared = missing_required_secrets(&doc, &["telegram_bot_token".to_string()]);
+    assert!(cleared.is_empty());
+
+    // Roundtrip settings field allow_background_execution cleanly.
+    let doc_json = serde_json::to_string(&doc).expect("serialize doc");
+    let decoded: WorkflowDocument = serde_json::from_str(&doc_json).expect("deserialize doc");
+    assert!(decoded.settings.allow_background_execution);
+
+    // StripExportSecrets preserves {{vars.*}} placeholders while erasing raw literal bot_token values.
+    let mut raw_doc = doc.clone();
+    raw_doc.nodes.push(sample_node(
+        "n3",
+        "telegram.send_document",
+        json!({
+            "bot_token": "111:SECRET",
+            "chat_id": "99",
+            "file_path": "out.txt"
+        }),
+    ));
+    let stripped = eval_transform(TransformRequest::StripExportSecrets {
+        workflow: serde_json::to_value(&raw_doc).unwrap(),
+    })
+    .expect("strip export");
+    assert_eq!(
+        stripped["nodes"][0]["params"]["bot_token"],
+        json!("{{vars.telegram_bot_token}}")
+    );
+    assert_eq!(stripped["nodes"][2]["params"]["bot_token"], json!(""));
+
+    // RedactSecrets masks bot<TOKEN> in URLs even if secret_values is empty.
+    let redacted = eval_transform(TransformRequest::RedactSecrets {
+        payload: json!({
+            "error": "GET https://api.telegram.org/bot111222:AAbbCCdd/getUpdates HTTP 401"
+        }),
+        secret_values: vec![],
+    })
+    .expect("redact");
+    let err_str = redacted["error"].as_str().unwrap();
+    assert!(!err_str.contains("111222:AAbbCCdd"));
+    assert!(err_str.contains("bot[REDACTED]"));
 }

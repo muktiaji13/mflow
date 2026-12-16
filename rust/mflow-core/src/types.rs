@@ -55,6 +55,7 @@ pub enum NodeCategory {
     Logic,
     Data,
     Android,
+    Telegram,
 }
 
 /// Input or output port descriptor on a node specification.

@@ -11,7 +11,7 @@ use crate::planner::build_execution_plan;
 use crate::schema::WorkflowDocument;
 use crate::templates::default_templates;
 use crate::transform::{eval_transform, TransformRequest};
-use crate::validator::validate_workflow;
+use crate::validator::{missing_required_secrets, validate_workflow};
 use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;
@@ -72,6 +72,18 @@ pub fn eval_transform_json(op_json: &str) -> String {
     }
 }
 
+/// Identifies missing secret variables or unresolved required node secret parameters as a JSON array.
+pub fn missing_secrets_json(flow_json: &str, stored_keys_json: &str) -> String {
+    let stored: Vec<String> = serde_json::from_str(stored_keys_json).unwrap_or_default();
+    match serde_json::from_str::<WorkflowDocument>(flow_json) {
+        Ok(doc) => {
+            serde_json::to_string(&missing_required_secrets(&doc, &stored))
+                .unwrap_or_else(|_| "[]".to_string())
+        }
+        Err(_) => "[]".to_string(),
+    }
+}
+
 fn read_jstring(env: &mut JNIEnv, input: &JString) -> Result<String, String> {
     env.get_string(input)
         .map(String::from)
@@ -103,6 +115,24 @@ fn run_safe_one_arg<F: FnOnce(&str) -> String + std::panic::UnwindSafe>(
     let out = catch_unwind(move || f(&arg)).unwrap_or_else(|_| {
         json!({"ok": false, "error": "Unexpected panic inside mflow-core"}).to_string()
     });
+    return_jstring(env, out)
+}
+
+fn run_safe_two_args<F: FnOnce(&str, &str) -> String + std::panic::UnwindSafe>(
+    mut env: JNIEnv,
+    first: JString,
+    second: JString,
+    f: F,
+) -> jstring {
+    let a = match read_jstring(&mut env, &first) {
+        Ok(s) => s,
+        Err(err) => return return_jstring(env, json!({"ok": false, "error": err}).to_string()),
+    };
+    let b = match read_jstring(&mut env, &second) {
+        Ok(s) => s,
+        Err(err) => return return_jstring(env, json!({"ok": false, "error": err}).to_string()),
+    };
+    let out = catch_unwind(move || f(&a, &b)).unwrap_or_else(|_| "[]".to_string());
     return_jstring(env, out)
 }
 
@@ -147,4 +177,14 @@ pub extern "system" fn Java_com_mukutist_mflow_nativebridge_MFlowCoreBridge_nati
     op_json: JString,
 ) -> jstring {
     run_safe_one_arg(env, op_json, eval_transform_json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_mukutist_mflow_nativebridge_MFlowCoreBridge_nativeMissingSecretsJson(
+    env: JNIEnv,
+    _class: JClass,
+    flow_json: JString,
+    stored_keys_json: JString,
+) -> jstring {
+    run_safe_two_args(env, flow_json, stored_keys_json, missing_secrets_json)
 }

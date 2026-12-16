@@ -1,7 +1,155 @@
 use crate::catalog::find_node_spec;
 use crate::schema::{WorkflowDocument, FLOW_SCHEMA_VERSION};
+use crate::types::ParamKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingSecretReq {
+    pub var_name: String,
+    pub description: String,
+    pub is_telegram_token: bool,
+    pub node_ids: Vec<String>,
+}
+
+fn extract_var_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let start = trimmed.find("{{vars.")?;
+    let rest = &trimmed[start + 7..];
+    let end = rest.find("}}")?;
+    let name = rest[..end].trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+fn value_is_present(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::String(s) => !s.trim().is_empty(),
+        _ => true,
+    }
+}
+
+/// Identifies missing secret variables or unresolved required node secret parameters.
+pub fn missing_required_secrets(
+    doc: &WorkflowDocument,
+    stored_keys: &[String],
+) -> Vec<MissingSecretReq> {
+    let stored: BTreeSet<&str> = stored_keys.iter().map(String::as_str).collect();
+    let mut by_name: BTreeMap<String, MissingSecretReq> = BTreeMap::new();
+
+    for (var_name, var_def) in &doc.variables {
+        if !var_def.secret {
+            continue;
+        }
+        let has_inline = value_is_present(&var_def.value);
+        if has_inline || stored.contains(var_name.as_str()) {
+            continue;
+        }
+        let needle = format!("{{{{vars.{var_name}}}}}");
+        let mut node_ids = Vec::new();
+        let mut is_telegram = var_name.contains("telegram") || var_name.contains("bot_token");
+        for node in &doc.nodes {
+            let referenced = node.params.values().any(|v| {
+                v.as_str()
+                    .map(|s| s.contains(&needle))
+                    .unwrap_or(false)
+            });
+            if referenced {
+                if node.type_id.contains("telegram") {
+                    is_telegram = true;
+                }
+                node_ids.push(node.id.clone());
+            }
+        }
+        by_name.insert(
+            var_name.clone(),
+            MissingSecretReq {
+                var_name: var_name.clone(),
+                description: var_def.description.clone(),
+                is_telegram_token: is_telegram,
+                node_ids,
+            },
+        );
+    }
+
+    for node in &doc.nodes {
+        let Some(spec) = find_node_spec(&node.type_id) else {
+            continue;
+        };
+        for param in &spec.params {
+            if param.kind != ParamKind::Secret || !param.required {
+                continue;
+            }
+            let raw = node
+                .params
+                .get(&param.key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| param.default_value.as_str().map(str::trim));
+            let Some(raw_val) = raw else {
+                continue;
+            };
+            if let Some(var_name) = extract_var_name(raw_val) {
+                let inline_ok = doc
+                    .variables
+                    .get(&var_name)
+                    .is_some_and(|v| value_is_present(&v.value));
+                if inline_ok || stored.contains(var_name.as_str()) {
+                    continue;
+                }
+                let is_tg = node.type_id.contains("telegram")
+                    || var_name.contains("telegram")
+                    || param.key == "bot_token";
+                let entry = by_name.entry(var_name.clone()).or_insert_with(|| MissingSecretReq {
+                    var_name: var_name.clone(),
+                    description: doc
+                        .variables
+                        .get(&var_name)
+                        .map(|v| v.description.clone())
+                        .filter(|d| !d.is_empty())
+                        .unwrap_or_else(|| param.hint.clone()),
+                    is_telegram_token: is_tg,
+                    node_ids: Vec::new(),
+                });
+                if is_tg {
+                    entry.is_telegram_token = true;
+                }
+                if !entry.node_ids.iter().any(|id| id == &node.id) {
+                    entry.node_ids.push(node.id.clone());
+                }
+            } else if raw_val.is_empty() {
+                let fallback_key = if node.type_id.contains("telegram") && param.key == "bot_token"
+                {
+                    "telegram_bot_token".to_string()
+                } else {
+                    param.key.clone()
+                };
+                if stored.contains(fallback_key.as_str()) {
+                    continue;
+                }
+                let is_tg = node.type_id.contains("telegram") || param.key == "bot_token";
+                let entry = by_name
+                    .entry(fallback_key.clone())
+                    .or_insert_with(|| MissingSecretReq {
+                        var_name: fallback_key,
+                        description: param.hint.clone(),
+                        is_telegram_token: is_tg,
+                        node_ids: Vec::new(),
+                    });
+                if !entry.node_ids.iter().any(|id| id == &node.id) {
+                    entry.node_ids.push(node.id.clone());
+                }
+            }
+        }
+    }
+
+    by_name.into_values().collect()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidationIssue {

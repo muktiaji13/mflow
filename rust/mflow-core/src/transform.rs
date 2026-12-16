@@ -217,12 +217,68 @@ fn is_sensitive_key(key: &str) -> bool {
     SENSITIVE_KEY_TOKENS.iter().any(|tok| lower.contains(tok))
 }
 
+fn mask_telegram_bot_tokens(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+
+    while let Some(rel_idx) = lower[cursor..].find("bot") {
+        let bot_idx = cursor + rel_idx;
+        let boundary_ok = bot_idx == 0
+            || matches!(
+                bytes[bot_idx - 1],
+                b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'('
+            );
+        let after_bot = bot_idx + 3;
+        if boundary_ok && after_bot < bytes.len() && bytes[after_bot].is_ascii_digit() {
+            let mut digit_end = after_bot;
+            while digit_end < bytes.len() && bytes[digit_end].is_ascii_digit() {
+                digit_end += 1;
+            }
+            if digit_end - after_bot >= 3
+                && digit_end + 1 < bytes.len()
+                && bytes[digit_end] == b':'
+            {
+                let mut tok_end = digit_end + 1;
+                while tok_end < bytes.len()
+                    && (bytes[tok_end].is_ascii_alphanumeric()
+                        || matches!(bytes[tok_end], b'_' | b'-'))
+                {
+                    tok_end += 1;
+                }
+                if tok_end > digit_end + 1 {
+                    out.push_str(&input[cursor..bot_idx]);
+                    out.push_str("bot[REDACTED]");
+                    cursor = tok_end;
+                    continue;
+                }
+            }
+        }
+        out.push_str(&input[cursor..after_bot]);
+        cursor = after_bot;
+    }
+
+    if cursor < input.len() {
+        out.push_str(&input[cursor..]);
+    }
+    out
+}
+
+fn is_template_placeholder(value: &Value) -> bool {
+    value.as_str().is_some_and(|raw| {
+        let t = raw.trim();
+        (t.starts_with("{{") && t.ends_with("}}")) || t.contains("{{vars.")
+    })
+}
+
 fn redact_string(s: &mut String, secret_values: &[String]) {
     for secret in secret_values {
         if !secret.is_empty() && s.contains(secret.as_str()) {
             *s = s.replace(secret.as_str(), "[REDACTED]");
         }
     }
+    *s = mask_telegram_bot_tokens(s);
     let mut search_from = 0usize;
     while let Some(rel_idx) = s[search_from..].to_ascii_lowercase().find("bearer ") {
         let token_start = search_from + rel_idx + 7;
@@ -297,7 +353,7 @@ fn strip_export_secrets(workflow: &mut Value) {
             }
             if let Some(params) = node.get_mut("params").and_then(|p| p.as_object_mut()) {
                 for (k, v) in params.iter_mut() {
-                    if is_sensitive_key(k) {
+                    if is_sensitive_key(k) && !is_template_placeholder(v) {
                         *v = Value::String(String::new());
                     }
                 }
