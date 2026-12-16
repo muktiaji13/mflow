@@ -7,6 +7,24 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val releaseEnvProps: Map<String, String> = run {
+    val map = mutableMapOf<String, String>()
+    val envFile = File(System.getProperty("user.home"), ".android/mflow-release.env")
+    if (envFile.isFile) {
+        envFile.readLines().forEach { raw ->
+            val line = raw.trim()
+            if (line.isNotEmpty() && !line.startsWith("#") && line.contains("=")) {
+                val idx = line.indexOf('=')
+                map[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
+            }
+        }
+    }
+    map
+}
+
+fun signingProp(key: String): String? =
+    System.getenv(key)?.takeIf { it.isNotBlank() } ?: releaseEnvProps[key]?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.mukutist.mflow"
     compileSdk = 35
@@ -16,8 +34,8 @@ android {
         applicationId = "com.mukutist.mflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -25,14 +43,15 @@ android {
         }
     }
 
+    val resolvedKeystorePath = signingProp("MFLOW_KEYSTORE_PATH")?.takeIf { File(it).exists() }
+
     signingConfigs {
         create("release") {
-            val keystorePath = System.getenv("MFLOW_KEYSTORE_PATH")
-            if (!keystorePath.isNullOrBlank() && File(keystorePath).exists()) {
-                storeFile = File(keystorePath)
-                storePassword = System.getenv("MFLOW_KEYSTORE_PASSWORD") ?: ""
-                keyAlias = System.getenv("MFLOW_KEY_ALIAS") ?: "mflow"
-                keyPassword = System.getenv("MFLOW_KEY_PASSWORD") ?: ""
+            if (resolvedKeystorePath != null) {
+                storeFile = File(resolvedKeystorePath)
+                storePassword = signingProp("MFLOW_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = signingProp("MFLOW_KEY_ALIAS") ?: "mflow"
+                keyPassword = signingProp("MFLOW_KEY_PASSWORD") ?: ""
             }
         }
     }
@@ -45,14 +64,16 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            val ksPath = System.getenv("MFLOW_KEYSTORE_PATH")
-            if (!ksPath.isNullOrBlank() && File(ksPath).exists()) {
+            if (resolvedKeystorePath != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            if (resolvedKeystorePath != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

@@ -17,7 +17,7 @@ Native Android visual workflow automation built with **Kotlin + Jetpack Compose*
 
 ---
 
-## Features (v0.1.1)
+## Features (v0.1.2)
 
 - **Touch-First Soft Blue Node Canvas:** Drag node cards with snap-to-grid, pinch-to-zoom, pan, cubic Bezier Soft Ice Blue wires, port type checks, undo/redo, and live execution node borders.
 - **35+ Built-In Automation Nodes:**
@@ -30,13 +30,16 @@ Native Android visual workflow automation built with **Kotlin + Jetpack Compose*
 - **Portable `.flow` Schema v1:** Compatible with desktop **BANYUX Flow** `.flow` documents, stripping plaintext secret variables when exporting to shared SAF folders and prompting locally for workflow tokens.
 - **SQLite Execution History & Secret Redaction:** Bounded execution log history (latest 200 runs) with automatic `[REDACTED]` masking of secrets, Telegram bot URL tokens, and sensitive headers (`Authorization`, `X-API-Key`, `Cookie`).
 
-## Install APK
+## Install & Update APK
 
-Download `MFlow-v0.1.1-release.apk` (or `MFlow-v0.1.1-debug.apk` for local testing) from the GitHub Releases page and install it on Android, or via `adb`:
+Download **`MFlow-v0.1.2-release.apk`** (`com.mukutist.mflow`) from the GitHub Releases page and install it on Android, or via `adb`:
 
 ```bash
-adb install -r dist/MFlow-v0.1.1-release.apk
+adb install -r dist/MFlow-v0.1.2-release.apk
 ```
+
+> **In-Place Updates & One-Time Upgrade Note:**
+> Starting with **`v0.1.2`**, both CI GitHub Releases and local `./scripts/build-release.sh` builds are signed with the same persistent `com.mukutist.mflow` release keystore (`SHA-256: 16:2D:0D:58:69:2B:7A:D3:A7:1F:A2:DF:EB:0C:80:A5:9D:F4:E2:7D:68:27:A3:05:75:FE:01:52:94:83:1B:46`), so future versions (`v0.1.3+`) upgrade cleanly without package conflicts. Always update release-to-release (`MFlow-v*-release.apk` -> `com.mukutist.mflow`). If upgrading once from earlier `v0.1.0`/`v0.1.1` builds (which used ephemeral CI keys), uninstall the previous MFlow app once before installing `v0.1.2`.
 
 ## Build From Source
 

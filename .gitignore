@@ -4,6 +4,7 @@ app/build/
 local.properties
 *.keystore
 *.jks
+*.env
 rust/target/
 dist/
 .idea/
