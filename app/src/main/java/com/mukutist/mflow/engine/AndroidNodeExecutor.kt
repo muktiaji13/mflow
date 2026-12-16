@@ -51,6 +51,7 @@ class AndroidNodeExecutor(
     private val context: Context,
     private val workspace: WorkspaceStorage,
     private val httpExecutor: HttpExecutor = HttpExecutor(),
+    private val telegramApiBaseUrl: String = "https://api.telegram.org",
 ) {
     private val notifCounter = AtomicInteger(1000)
 
@@ -60,6 +61,7 @@ class AndroidNodeExecutor(
         variables: MutableMap<String, JsonElement>,
         settings: ExecutionSettings,
         sharedTriggerText: String?,
+        triggerPayloadJson: JsonObject? = null,
     ): NodeExecutionOutcome {
         val canonicalType = when (node.typeId) {
             "file.list" -> "file.list_dir"
@@ -97,6 +99,40 @@ class AndroidNodeExecutor(
                     output = buildJsonObject {
                         put("trigger", true)
                         put("shared_text", text)
+                        put("output", text)
+                    },
+                )
+            }
+            "trigger.telegram_message" -> {
+                val payload = triggerPayloadJson
+                val text = payload?.get("text")?.let { displayElement(it) }
+                    ?: sharedTriggerText
+                    ?: resolveParamString(node, "sample_text", contextJson)
+                val chatId = payload?.get("chat_id")?.let { displayElement(it) }
+                    ?: resolveParamString(node, "sample_chat_id", contextJson)
+                val userId = payload?.get("user_id")?.let { displayElement(it) } ?: ""
+                val username = payload?.get("username")?.let { displayElement(it) } ?: ""
+                val firstName = payload?.get("first_name")?.let { displayElement(it) } ?: ""
+                val messageId = payload?.get("message_id")?.jsonPrimitive?.longOrNull ?: 0L
+                val (command, args) = parseTelegramCommand(text)
+                val messageObj = payload ?: buildJsonObject {
+                    put("text", text)
+                    put("chat_id", chatId)
+                    put("command", command)
+                    put("args", args)
+                }
+                NodeExecutionOutcome(
+                    output = buildJsonObject {
+                        put("trigger", true)
+                        put("text", text)
+                        put("command", command)
+                        put("args", args)
+                        put("chat_id", chatId)
+                        put("user_id", userId)
+                        put("username", username)
+                        put("first_name", firstName)
+                        put("message_id", messageId)
+                        put("message", messageObj)
                         put("output", text)
                     },
                 )
@@ -619,6 +655,118 @@ class AndroidNodeExecutor(
                     },
                 )
             }
+            "telegram.send_message" -> {
+                val botToken = resolveTelegramToken(node, contextJson, variables)
+                val chatId = resolveParamString(node, "chat_id", contextJson)
+                    .trim()
+                    .ifBlank { upstreamStringField(contextJson, "chat_id") }
+                require(chatId.isNotEmpty()) {
+                    "telegram.send_message requires non-empty chat_id."
+                }
+                val text = resolveParamString(node, "text", contextJson)
+                    .ifBlank {
+                        upstreamStringField(contextJson, "text")
+                            .ifBlank { upstreamStringField(contextJson, "output") }
+                    }
+                require(text.isNotEmpty()) {
+                    "telegram.send_message requires non-empty text."
+                }
+                val replyToId = resolveParamString(node, "reply_to_message_id", contextJson)
+                    .trim()
+                    .toLongOrNull()
+                    ?.takeIf { it > 0L }
+                val parseMode = resolveParamString(node, "parse_mode", contextJson).trim()
+
+                val bodyObj = buildJsonObject {
+                    put("chat_id", chatId)
+                    put("text", text)
+                    if (replyToId != null) put("reply_to_message_id", replyToId)
+                    if (parseMode.isNotEmpty()) put("parse_mode", parseMode)
+                }
+                val endpoint = "${telegramApiBaseUrl.trimEnd('/')}/bot$botToken/sendMessage"
+                val res = try {
+                    httpExecutor.executeRequest(
+                        method = "POST",
+                        url = endpoint,
+                        headersJson = """{"Content-Type":"application/json; charset=utf-8"}""",
+                        bodyText = bodyObj.toString(),
+                        timeoutSecs = settings.perNodeTimeoutSecs,
+                        httpsOnly = settings.httpsOnly,
+                    )
+                } catch (e: Exception) {
+                    throw IllegalStateException(
+                        maskBotTokens(e.message ?: "Telegram sendMessage request failed"),
+                        e,
+                    )
+                }
+                val parsed = res.parsedJson as? JsonObject
+                val ok = parsed?.get("ok")?.jsonPrimitive?.booleanOrNull == true
+                if (res.statusCode >= 400 || !ok) {
+                    val desc = parsed?.get("description")?.jsonPrimitive?.content ?: res.bodyText.take(200)
+                    throw IllegalStateException(
+                        maskBotTokens("Telegram sendMessage failed (HTTP ${res.statusCode}): $desc"),
+                    )
+                }
+                val sentMsgId = parsed?.get("result")?.jsonObject?.get("message_id")?.jsonPrimitive?.longOrNull ?: 0L
+                NodeExecutionOutcome(
+                    output = buildJsonObject {
+                        put("message_id", sentMsgId)
+                        put("ok", true)
+                        put("response", parsed ?: JsonNull)
+                        put("output", text)
+                    },
+                )
+            }
+            "telegram.send_document" -> {
+                val botToken = resolveTelegramToken(node, contextJson, variables)
+                val chatId = resolveParamString(node, "chat_id", contextJson)
+                    .trim()
+                    .ifBlank { upstreamStringField(contextJson, "chat_id") }
+                require(chatId.isNotEmpty()) {
+                    "telegram.send_document requires non-empty chat_id."
+                }
+                val rawFilePath = resolveParamString(node, "file_path", contextJson)
+                    .trim()
+                    .ifBlank { upstreamStringField(contextJson, "path") }
+                val safeRelPath = SafePath.normalizeRelative(rawFilePath)
+                val fileBytes = workspace.readBytes(safeRelPath)
+                val fileName = SafePath.sanitizeFilename(safeRelPath.substringAfterLast('/'), "document.bin")
+                val caption = resolveParamString(node, "caption", contextJson)
+                val endpoint = "${telegramApiBaseUrl.trimEnd('/')}/bot$botToken/sendDocument"
+                val res = try {
+                    httpExecutor.postMultipartDocument(
+                        url = endpoint,
+                        chatId = chatId,
+                        caption = caption,
+                        fileName = fileName,
+                        fileBytes = fileBytes,
+                        timeoutSecs = settings.perNodeTimeoutSecs,
+                        httpsOnly = settings.httpsOnly,
+                    )
+                } catch (e: Exception) {
+                    throw IllegalStateException(
+                        maskBotTokens(e.message ?: "Telegram sendDocument request failed"),
+                        e,
+                    )
+                }
+                val parsed = res.parsedJson as? JsonObject
+                val ok = parsed?.get("ok")?.jsonPrimitive?.booleanOrNull == true
+                if (res.statusCode >= 400 || !ok) {
+                    val desc = parsed?.get("description")?.jsonPrimitive?.content ?: res.bodyText.take(200)
+                    throw IllegalStateException(
+                        maskBotTokens("Telegram sendDocument failed (HTTP ${res.statusCode}): $desc"),
+                    )
+                }
+                val sentMsgId = parsed?.get("result")?.jsonObject?.get("message_id")?.jsonPrimitive?.longOrNull ?: 0L
+                NodeExecutionOutcome(
+                    output = buildJsonObject {
+                        put("message_id", sentMsgId)
+                        put("ok", true)
+                        put("response", parsed ?: JsonNull)
+                        put("output", safeRelPath)
+                    },
+                )
+            }
             else -> throw UnsupportedOperationException("Unsupported node type: ${node.typeId}")
         }
     }
@@ -691,6 +839,39 @@ class AndroidNodeExecutor(
         }
     }
 
+    private fun resolveTelegramToken(
+        node: NodeInstance,
+        contextJson: JsonObject,
+        variables: MutableMap<String, JsonElement>,
+    ): String {
+        val raw = resolveParamString(node, "bot_token", contextJson).trim()
+        val resolved = if (raw.isNotEmpty() && !raw.contains("{{")) {
+            raw
+        } else {
+            (variables["telegram_bot_token"] as? JsonPrimitive)?.content?.trim().orEmpty()
+        }
+        require(resolved.isNotEmpty()) {
+            "Telegram bot_token is required. Configure token in Workflow Tokens."
+        }
+        return resolved
+    }
+
+    private fun upstreamStringField(contextJson: JsonObject, field: String): String {
+        val prev = contextJson["prev"] as? JsonObject ?: return ""
+        val el = prev[field] ?: return ""
+        return displayElement(el).trim()
+    }
+
+    private fun parseTelegramCommand(text: String): Pair<String, String> {
+        val trimmed = text.trim()
+        if (!trimmed.startsWith("/")) return "" to ""
+        val firstWs = trimmed.indexOfFirst { it.isWhitespace() }
+        val head = if (firstWs == -1) trimmed else trimmed.substring(0, firstWs)
+        val args = if (firstWs == -1) "" else trimmed.substring(firstWs + 1).trim()
+        val normalizedCmd = head.substringBefore('@').lowercase()
+        return normalizedCmd to args
+    }
+
     private fun displayElement(el: JsonElement): String = when (el) {
         is JsonNull -> ""
         is JsonPrimitive -> el.content
@@ -699,5 +880,8 @@ class AndroidNodeExecutor(
 
     companion object {
         const val CHANNEL_ID = "mflow_automation"
+        private val BOT_TOKEN_REGEX = Regex("(?i)\\bbot\\d+:[A-Za-z0-9_-]+")
+
+        fun maskBotTokens(raw: String): String = BOT_TOKEN_REGEX.replace(raw, "bot[REDACTED]")
     }
 }

@@ -34,12 +34,37 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_SNAP_TO_GRID, true)
         set(value) = prefs.edit().putBoolean(KEY_SNAP_TO_GRID, value).apply()
 
+    var telegramBotListeningEnabled: Boolean
+        get() = prefs.getBoolean(KEY_TELEGRAM_LISTENING, false)
+        set(value) = prefs.edit().putBoolean(KEY_TELEGRAM_LISTENING, value).apply()
+
     fun setWorkflowSecret(workflowId: String, key: String, value: String) {
         secretsPrefs.edit().putString("$workflowId:$key", value).apply()
     }
 
     fun getWorkflowSecret(workflowId: String, key: String): String? =
         secretsPrefs.getString("$workflowId:$key", null)
+
+    fun listWorkflowSecretKeys(workflowId: String): List<String> {
+        val prefix = "$workflowId:"
+        return secretsPrefs.all.entries.mapNotNull { (k, v) ->
+            val strVal = v as? String
+            if (k.startsWith(prefix) && !strVal.isNullOrBlank()) {
+                k.removePrefix(prefix)
+            } else {
+                null
+            }
+        }
+    }
+
+    fun getTelegramOffset(tokenHash: String): Long? {
+        val k = "$KEY_TELEGRAM_OFFSET_PREFIX$tokenHash"
+        return if (prefs.contains(k)) prefs.getLong(k, 0L) else null
+    }
+
+    fun setTelegramOffset(tokenHash: String, offset: Long) {
+        prefs.edit().putLong("$KEY_TELEGRAM_OFFSET_PREFIX$tokenHash", offset).apply()
+    }
 
     fun clearSafTree() {
         prefs.edit()
@@ -55,5 +80,7 @@ class AppPreferences(context: Context) {
         private const val KEY_MAX_LOOP = "max_loop_iterations"
         private const val KEY_HTTPS_ONLY = "https_only_default"
         private const val KEY_SNAP_TO_GRID = "snap_to_grid_default"
+        private const val KEY_TELEGRAM_LISTENING = "telegram_bot_listening_enabled"
+        private const val KEY_TELEGRAM_OFFSET_PREFIX = "tg_offset_"
     }
 }

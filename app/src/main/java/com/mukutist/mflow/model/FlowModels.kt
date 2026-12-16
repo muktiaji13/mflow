@@ -27,6 +27,7 @@ enum class NodeCategory {
     @SerialName("logic") LOGIC,
     @SerialName("data") DATA,
     @SerialName("android") ANDROID,
+    @SerialName("telegram") TELEGRAM,
 }
 
 @Serializable
@@ -82,6 +83,15 @@ data class ExecutionSettings(
     @SerialName("per_node_timeout_secs") val perNodeTimeoutSecs: Long = 30L,
     @SerialName("https_only") val httpsOnly: Boolean = false,
     @SerialName("max_download_bytes") val maxDownloadBytes: Long = 16L * 1024L * 1024L,
+    @SerialName("allow_background_execution") val allowBackgroundExecution: Boolean = false,
+)
+
+@Serializable
+data class MissingSecretReq(
+    @SerialName("var_name") val varName: String,
+    val description: String = "",
+    @SerialName("is_telegram_token") val isTelegramToken: Boolean = false,
+    @SerialName("node_ids") val nodeIds: List<String> = emptyList(),
 )
 
 @Serializable

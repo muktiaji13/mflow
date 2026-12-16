@@ -97,4 +97,24 @@ class MFlowCoreBridgeTest {
         assertEquals(JsonPrimitive(""), exported.variables["secret_token"]?.value)
         assertEquals(64, MFlowCoreBridge.sha256("mflow").length)
     }
+
+    @Test
+    fun detectsMissingTelegramSecretsAndLoadsTelegramCatalog() {
+        val catalog = MFlowCoreBridge.loadCatalog()
+        assertTrue(catalog.any { it.typeId == "trigger.telegram_message" })
+        assertTrue(catalog.any { it.typeId == "telegram.send_message" })
+        assertTrue(catalog.any { it.typeId == "telegram.send_document" })
+
+        val templates = MFlowCoreBridge.loadDefaultTemplates()
+        val tgTpl = templates.firstOrNull { it.id == "tpl-telegram-bot" }
+        assertNotNull("tpl-telegram-bot template missing", tgTpl)
+
+        val missingBefore = MFlowCoreBridge.missingRequiredSecrets(tgTpl!!, emptyList())
+        assertEquals(1, missingBefore.size)
+        assertEquals("telegram_bot_token", missingBefore[0].varName)
+        assertTrue(missingBefore[0].isTelegramToken)
+
+        val missingAfter = MFlowCoreBridge.missingRequiredSecrets(tgTpl, listOf("telegram_bot_token"))
+        assertTrue(missingAfter.isEmpty())
+    }
 }

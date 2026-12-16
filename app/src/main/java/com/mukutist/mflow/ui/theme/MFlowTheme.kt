@@ -36,6 +36,7 @@ object MFlowColors {
         NodeCategory.LOGIC -> Color(0xFFA78BFA)
         NodeCategory.DATA -> Color(0xFF7DD3FC)
         NodeCategory.ANDROID -> Color(0xFF34D399)
+        NodeCategory.TELEGRAM -> Color(0xFF229ED9)
     }
 }
 

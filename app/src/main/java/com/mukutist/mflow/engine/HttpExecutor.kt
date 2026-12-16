@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -121,6 +122,50 @@ class HttpExecutor(
                 statusCode = response.code,
                 savedPath = saved,
                 bytesWritten = bytes.size.toLong(),
+            )
+        }
+    }
+
+    suspend fun postMultipartDocument(
+        url: String,
+        chatId: String,
+        caption: String,
+        fileName: String,
+        fileBytes: ByteArray,
+        timeoutSecs: Long,
+        httpsOnly: Boolean,
+        maxResponseBytes: Int = DEFAULT_MAX_RESPONSE_BYTES,
+    ): HttpCallResult = withContext(Dispatchers.IO) {
+        val parsedUrl = validateHttpUrl(url, httpsOnly)
+        val boundedClient = client.newBuilder()
+            .connectTimeout(timeoutSecs.coerceIn(2L, 120L), TimeUnit.SECONDS)
+            .readTimeout(timeoutSecs.coerceIn(2L, 120L), TimeUnit.SECONDS)
+            .callTimeout(timeoutSecs.coerceIn(2L, 120L) + 15L, TimeUnit.SECONDS)
+            .build()
+
+        val bodyBuilder = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("chat_id", chatId)
+        if (caption.isNotEmpty()) {
+            bodyBuilder.addFormDataPart("caption", caption)
+        }
+        val mediaType = "application/octet-stream".toMediaTypeOrNull()
+        bodyBuilder.addFormDataPart("document", fileName, fileBytes.toRequestBody(mediaType))
+
+        val initialReq = Request.Builder()
+            .url(parsedUrl)
+            .post(bodyBuilder.build())
+            .build()
+
+        executeWithRedirectGuard(boundedClient, initialReq, httpsOnly).use { response ->
+            val rawBytes = readBoundedBytes(response, maxResponseBytes.toLong())
+            val text = rawBytes.toString(StandardCharsets.UTF_8)
+            val parsedEnv = MFlowCoreBridge.jsonParse(text)
+            HttpCallResult(
+                statusCode = response.code,
+                bodyText = text,
+                parsedJson = if (parsedEnv.ok) parsedEnv.result else null,
+                finalUrl = response.request.url.toString(),
             )
         }
     }

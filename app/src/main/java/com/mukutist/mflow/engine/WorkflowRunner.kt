@@ -44,10 +44,11 @@ class WorkflowRunner(
         doc: WorkflowDocument,
         triggerKind: String = "manual",
         sharedTriggerText: String? = null,
+        triggerPayloadJson: JsonObject? = null,
     ): Job {
         activeJob?.cancel()
         val job = scope.launch {
-            runBlockingSuspend(doc, triggerKind, sharedTriggerText)
+            runBlockingSuspend(doc, triggerKind, sharedTriggerText, triggerPayloadJson)
         }
         activeJob = job
         return job
@@ -62,6 +63,7 @@ class WorkflowRunner(
         doc: WorkflowDocument,
         triggerKind: String = "manual",
         sharedTriggerText: String? = null,
+        triggerPayloadJson: JsonObject? = null,
     ): RunProgress = withContext(Dispatchers.IO) {
         val runId = "run-${UUID.randomUUID().toString().take(8)}"
         val startedAt = System.currentTimeMillis()
@@ -129,6 +131,15 @@ class WorkflowRunner(
                 secretValues.add(effectiveVal.content)
             }
         }
+        for (extraKey in preferences?.listWorkflowSecretKeys(doc.id).orEmpty()) {
+            if (!runtimeVars.containsKey(extraKey)) {
+                val secVal = preferences?.getWorkflowSecret(doc.id, extraKey).orEmpty()
+                if (secVal.isNotEmpty()) {
+                    runtimeVars[extraKey] = JsonPrimitive(secVal)
+                    secretValues.add(secVal)
+                }
+            }
+        }
         for (node in doc.nodes) {
             if (node.typeId == "data.set_var") {
                 val isSec = (node.params["secret"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() == true
@@ -141,6 +152,12 @@ class WorkflowRunner(
                 val hookToken = (node.params["secret_token"] as? JsonPrimitive)?.content.orEmpty()
                 if (hookToken.isNotEmpty() && !hookToken.contains("{{")) {
                     secretValues.add(hookToken)
+                }
+            }
+            if (node.typeId.contains("telegram")) {
+                val botToken = (node.params["bot_token"] as? JsonPrimitive)?.content.orEmpty()
+                if (botToken.isNotEmpty() && !botToken.contains("{{")) {
+                    secretValues.add(botToken)
                 }
             }
         }
@@ -189,6 +206,7 @@ class WorkflowRunner(
                             variables = runtimeVars,
                             settings = effectiveSettings,
                             sharedTriggerText = sharedTriggerText,
+                            triggerPayloadJson = triggerPayloadJson,
                         )
                     }
                     lastErr = null
@@ -438,7 +456,7 @@ class WorkflowRunner(
     }
 
     private fun redactPlainText(text: String, secrets: List<String>): String {
-        var out = text
+        var out = AndroidNodeExecutor.maskBotTokens(text)
         for (sec in secrets) {
             if (sec.isNotEmpty()) out = out.replace(sec, "[REDACTED]")
         }

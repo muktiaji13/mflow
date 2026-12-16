@@ -1,6 +1,7 @@
 package com.mukutist.mflow.nativebridge
 
 import com.mukutist.mflow.model.ExecutionPlanEnvelope
+import com.mukutist.mflow.model.MissingSecretReq
 import com.mukutist.mflow.model.NodeSpec
 import com.mukutist.mflow.model.TransformEnvelope
 import com.mukutist.mflow.model.ValidationReport
@@ -33,6 +34,20 @@ object MFlowCoreBridge {
     external fun nativeValidateWorkflowJson(flowJson: String): String
     external fun nativeBuildExecutionPlanJson(flowJson: String): String
     external fun nativeEvalTransformJson(opJson: String): String
+    external fun nativeMissingSecretsJson(flowJson: String, storedKeysJson: String): String
+
+    fun missingRequiredSecrets(
+        doc: WorkflowDocument,
+        storedKeys: List<String>,
+    ): List<MissingSecretReq> {
+        val keysJson = buildJsonArray { storedKeys.forEach { add(JsonPrimitive(it)) } }.toString()
+        val raw = nativeMissingSecretsJson(
+            compactJson.encodeToString(WorkflowDocument.serializer(), doc),
+            keysJson,
+        )
+        return runCatching { compactJson.decodeFromString<List<MissingSecretReq>>(raw) }
+            .getOrDefault(emptyList())
+    }
 
     fun loadCatalog(): List<NodeSpec> =
         compactJson.decodeFromString(nativeCatalogJson())
